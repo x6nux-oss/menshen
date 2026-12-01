@@ -8,7 +8,7 @@ require (
 	github.com/gotd/td v0.166.1
 	github.com/meguminnnnnnnnn/go-openai v0.1.6
 	golang.org/x/image v0.48.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.63.0
 )
 
 require (
