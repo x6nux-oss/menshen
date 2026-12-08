@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
-	github.com/gotd/td v0.166.1
+	github.com/gotd/td v0.170.0
 	github.com/meguminnnnnnnnn/go-openai v0.1.6
 	golang.org/x/image v0.48.0
 	modernc.org/sqlite v1.62.0
@@ -65,7 +65,6 @@ require (
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
-	go.uber.org/atomic v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
 	golang.org/x/arch v0.11.0 // indirect
