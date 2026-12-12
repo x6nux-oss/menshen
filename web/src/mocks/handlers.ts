@@ -203,11 +203,13 @@ export const handlers = [
       case "agent_status":
         return HttpResponse.json({ agent: mockRuleAgent });
       case "agent_start":
+      case "agent_review":
         return HttpResponse.json({
           ok: true,
           agent: {
             ...mockRuleAgent,
             running: true,
+            review: body.action === "agent_review",
             started_at: 1700000600,
             created_rule_ids: [],
           },

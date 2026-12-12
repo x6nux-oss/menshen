@@ -173,6 +173,7 @@ func tickHourly(sh *core.Shared) {
 	// 规则发现自动运行只负责启动：同步扫一遍游标后就起后台 goroutine。
 	// 放在小时任务最前面，避免被下面可能长达几十分钟的禁言复查/形态总结堵住
 	// ——它一旦在下一小时 tick 时还没跑完，整轮小时任务都会被跳过。
+	antiad.AutoRuleReview(sh)
 	antiad.AutoRuleDiscovery(sh)
 	antiad.ReassertActiveMutes(sh) // 进群限制被外部解除时补一次（见 reassert.go）
 	antiad.RunAdDigest(sh, false)  // 形态摘要，样本不够时内部直接返回

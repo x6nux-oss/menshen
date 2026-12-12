@@ -19,7 +19,7 @@ import (
 // archive_enabled 例外：它同时是每个 bot 可覆盖的 antiad 组设置，全局
 // 这一层用开关切换，bot 层仍走 settingSpecs 的输入校验。
 var globalToggles = []string{"antiad_enabled", "alert_copy_main", "gban_enabled",
-	"antiad_rule_auto", "captcha_demo", "archive_enabled"}
+	"antiad_rule_auto", "antiad_rule_review_auto", "captcha_demo", "archive_enabled"}
 
 // singleModelKeys 是单值模型设置；列表型的见 legacyModelKey。
 var singleModelKeys = []string{"antiad_rule_model"}

@@ -156,6 +156,7 @@ func TestRuleAgentDropsRejectedTemperature(t *testing.T) {
 // 规则真正落库并默认启用（enabled=1 / enforce=0，last_* 写本轮结果），
 // 运行态归位且步骤日志能看到三次工具调用。
 func TestRuleAgentHappyPath(t *testing.T) {
+	const loanPattern = `办理贷款.{0,6}(加微信|私聊)`
 	var calls atomic.Int32
 	b := ruleAgentTestBot(t, func(w http.ResponseWriter, r *http.Request) {
 		n := int(calls.Add(1))
@@ -163,21 +164,22 @@ func TestRuleAgentHappyPath(t *testing.T) {
 		switch n {
 		case 1:
 			w.Write([]byte(oaToolCallReply("c1", "find", map[string]any{
-				"pattern": "办理贷款", "scope": "banned"})))
+				"pattern": loanPattern, "scope": "banned"})))
 		case 2:
 			w.Write([]byte(oaToolCallReply("c2", "test_rule", map[string]any{
-				"pattern": "办理贷款"})))
+				"pattern": loanPattern})))
 		case 3:
 			w.Write([]byte(oaToolCallReply("c3", "create_rule", map[string]any{
-				"name": "贷款引流", "category": "promo", "pattern": "办理贷款",
+				"name": "贷款引流", "category": "promo", "pattern": loanPattern,
 				"note":         "命中已确认广告，未误伤正常消息",
 				"evidence_ids": []int64{1}})))
 		default:
-			// create 成功会直接收尾，这一轮通常不会发生；留作兜底。
 			w.Write([]byte(oaTextReply("已完成规则创建。")))
 		}
 	})
 	insertRuleAgentLog(t, b, "办理贷款加微信 vx123", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "办理贷款立即私聊经理", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "办理贷款免审加微信", "ad", "deleted", "scam")
 	insertRuleAgentLog(t, b, "今天天气不错", "clean", "none", "")
 
 	if err := StartRuleDiscovery(b.Shared, 7); err != nil {
@@ -210,13 +212,13 @@ func TestRuleAgentHappyPath(t *testing.T) {
 		&tp, &fp, &undone, &scan, &tested, &by, &created); err != nil {
 		t.Fatalf("候选规则没有落库: %v", err)
 	}
-	if name != "贷款引流" || pattern != "办理贷款" || source != "ai" {
+	if name != "贷款引流" || pattern != loanPattern || source != "ai" {
 		t.Errorf("规则内容不对：name=%q pattern=%q source=%q", name, pattern, source)
 	}
 	if enabled != 1 || enforce != 0 {
 		t.Errorf("无误封的规则应 enabled=1/enforce=0，得到 %d/%d", enabled, enforce)
 	}
-	if tp != 1 || fp != 0 || undone != 0 || scan != 2 || tested == 0 {
+	if tp != 3 || fp != 0 || undone != 0 || scan != 4 || tested == 0 {
 		t.Errorf("last_* 测试结果不对：tp=%d fp=%d undone=%d scan=%d tested=%d",
 			tp, fp, undone, scan, tested)
 	}
@@ -766,17 +768,20 @@ func TestRuleAgentFindAlignsWithTestPattern(t *testing.T) {
 // 且低覆盖率不阻断 can_create 与创建（覆盖率只展示）。
 func TestRuleAgentTestRuleOutputsCoverage(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
-	insertRuleAgentLog(t, b, "办理贷款加微信", "ad", "deleted", "scam")
-	for i := 0; i < 50; i++ {
+	const pattern = "办理贷款加微信"
+	insertRuleAgentLog(t, b, "办理贷款加微信 vx123", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "快速办理贷款加微信 vx456", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "低息办理贷款加微信", "ad", "deleted", "scam")
+	for range 150 {
 		insertRuleAgentLog(t, b, "正常聊天", "ad", "deleted", "promo")
 	}
 	run := &ruleAgentRun{sh: b.Shared, ctx: context.Background()}
 
 	var out map[string]any
-	if err := json.Unmarshal([]byte(run.testRule(context.Background(), "办理贷款")), &out); err != nil {
+	if err := json.Unmarshal([]byte(run.testRule(context.Background(), pattern)), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["ads_total"].(float64) != 51 || out["can_create"] != true {
+	if out["ads_total"].(float64) != 153 || out["can_create"] != true {
 		t.Fatalf("低覆盖也应可创建：%v", out)
 	}
 	if got := out["coverage"].(float64); got < 0.019 || got > 0.020 {
@@ -787,8 +792,101 @@ func TestRuleAgentTestRuleOutputsCoverage(t *testing.T) {
 	}
 	// 创建入口也不看覆盖率：低覆盖 + fp=0 仍能创建。
 	if got := run.createRule(context.Background(), createRuleArgs{
-		Name: "低覆盖", Pattern: "办理贷款"}); !strings.Contains(got, "创建成功") {
+		Name: "低覆盖", Pattern: pattern}); !strings.Contains(got, "创建成功") {
 		t.Errorf("低覆盖不应阻断创建：%q", got)
+	}
+}
+
+func TestRuleAgentRejectsWeakOrRedundantRules(t *testing.T) {
+	const loan = "办理贷款加微信"
+	for _, sample := range []struct {
+		name, pattern string
+		ads, existing []string
+	}{
+		{"只有未判定消息", loan, nil, nil},
+		{"零命中", "高薪招聘私聊", nil, nil},
+		{"重复刷屏", loan, []string{loan + " vx123", loan + " VX123！", loan + " vx123"}, nil},
+		{"只换联系方式", loan, []string{loan + " vx111 @aaa", loan + " vx222 @bbb", loan + " vx333 @ccc"}, nil},
+		{"两份样本不能用子串", loan, []string{loan + "甲", loan + "乙"}, nil},
+		{"精确分支必须都有证据", `^办理贷款加微信甲$|^办理贷款加微信乙$`, []string{loan + "甲"}, nil},
+		{"无引流尾巴的节点名", `#US\d+DMIT`, []string{"#US906DMIT From @danfeng_chat", "#US888DMIT 三網 From @danfeng_chat"}, nil},
+		{"未出现的宽泛分支", loan + "|免费", []string{loan + " 客户经理", loan + " 财务专员", loan + " 业务代理"}, nil},
+		{"无证据分支", loan + "|有问题请私聊", []string{loan + " 客户经理", loan + " 财务专员", loan + " 业务代理"}, nil},
+		{"候选和启用规则合计覆盖", loan, []string{loan + "甲", loan + "乙"}, []string{"微信甲", "微信乙"}},
+		{"新增文案只占一半", loan, []string{loan + "甲", loan + "乙", loan + "丙", loan + "丁", loan + "丁"}, []string{"微信[甲乙]"}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			bot, _ := testutil.NewTestBot(t, 1)
+			for index, pattern := range sample.existing {
+				insertRule(t, bot, "已有", pattern, "scam", index != 0, false)
+			}
+			for _, text := range sample.ads {
+				insertRuleAgentLog(t, bot, text, "ad", "deleted", "scam")
+			}
+			insertRuleAgentLog(t, bot, loan+" 未判定", "skipped", "none", "")
+			insertRuleAgentLog(t, bot, loan+" 超时", "error", "none", "")
+			run := &ruleAgentRun{sh: bot.Shared}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(run.testRule(t.Context(), sample.pattern)), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result["can_create"] != false || !strings.Contains(fmt.Sprint(result["message"]), "不可创建") {
+				t.Errorf("试跑应拒绝：%v", result)
+			}
+			got := run.createRule(t.Context(), createRuleArgs{Name: "提案", Pattern: sample.pattern})
+			rules, err := ListRules(bot.Shared)
+			if err != nil || len(rules) != len(sample.existing) || !strings.Contains(got, "拒绝") {
+				t.Errorf("跳过试跑也不能写入：%s，规则数=%d err=%v", got, len(rules), err)
+			}
+		})
+	}
+}
+
+func TestRuleAgentSmallSampleExactOnly(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	const text = "办理贷款加微信 vx.123"
+	insertRuleAgentLog(t, bot, text, "ad", "deleted", "scam")
+	run := &ruleAgentRun{sh: bot.Shared}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(run.testRule(t.Context(), `办理贷款加微信`)), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["can_create"] != false || !strings.Contains(fmt.Sprint(result["message"]), "精确") {
+		t.Fatalf("少样本须指明精确匹配：%v", result)
+	}
+	if got := run.createRule(t.Context(), createRuleArgs{Name: "贷款", Pattern: `^办理贷款加微信 vx\.123$`}); !strings.Contains(got, "创建成功") {
+		t.Fatal(got)
+	}
+	for _, other := range []string{"转述：" + text, text + "？", "办理贷款加微信 vxX123", text + "\n"} {
+		if len(MatchRules(bot.Cache.Snap(), other)) != 0 {
+			t.Errorf("误命中 %q", other)
+		}
+	}
+	if len(MatchRules(bot.Cache.Snap(), text)) != 1 {
+		t.Fatal("精确原文应命中")
+	}
+	insertRuleAgentLog(t, bot, "办理贷款加微信 vx.456", "ad", "deleted", "scam")
+	if got := run.createRule(t.Context(), createRuleArgs{Name: "换号", Pattern: `^办理贷款加微信 vx\.456$`}); strings.Contains(got, "创建成功") {
+		t.Fatal("仅换号不应再建精确规则")
+	}
+}
+
+func TestRuleAgentCountsNewAdsBeyondSamples(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	insertRule(t, bot, "已覆盖", "先付押金", "scam", false, false)
+	insertRuleAgentLog(t, bot, "办理贷款加微信 经理直办", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, bot, "办理贷款加微信 即时到账", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, bot, "办理贷款加微信 专人受理", "ad", "deleted", "scam")
+	for range ruleTPSamples + 1 {
+		insertRuleAgentLog(t, bot, "办理贷款加微信"+strings.Repeat("！", ruleSampleTextMax)+"先付押金", "ad", "deleted", "scam")
+	}
+	run := &ruleAgentRun{sh: bot.Shared}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(run.testRule(t.Context(), "办理贷款加微信")), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["can_create"] != true || result["distinct_tp"] != float64(4) || result["new_tp"] != float64(3) {
+		t.Fatalf("应按完整正文与全部命中统计新增，不按展示的样本统计：%v", result)
 	}
 }
 
@@ -1084,64 +1182,42 @@ func TestRuleAgentScanCancellation(t *testing.T) {
 	}
 }
 
-// TestRuleAgentEvidenceFilter：证据 id 只保留库里 verdict='ad' 的行，
-// 去重、限量；无效与超限的都计入 ignored。
 func TestRuleAgentEvidenceFilter(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
-	adID := insertRuleAgentLog(t, b, "广告一", "ad", "deleted", "scam")
+	adID := insertRuleAgentLog(t, b, "办理贷款加微信", "ad", "deleted", "scam")
 	cleanID := insertRuleAgentLog(t, b, "正常聊天", "clean", "none", "")
-	undoneID := insertRuleAgentLog(t, b, "被撤销的广告", "ad", "undone", "scam")
+	undoneID := insertRuleAgentLog(t, b, "办理贷款加微信撤销", "ad", "undone", "scam")
+	otherID := insertRuleAgentLog(t, b, "其他广告", "ad", "deleted", "scam")
 
 	run := &ruleAgentRun{sh: b.Shared}
-	valid, ignored := run.filterEvidence(
-		[]int64{adID, cleanID, 99999, adID, 0, undoneID, -1})
-	want := []int64{adID, undoneID}
-	if !slices.Equal(valid, want) {
-		t.Errorf("有效证据应为 %v，得到 %v", want, valid)
+	ids := []int64{adID, cleanID, 99999, adID, 0, undoneID, -1, otherID}
+	for range ruleAgentEvidenceMax + 5 {
+		ids = append(ids, insertRuleAgentLog(t, b, "批量广告办理贷款加微信", "ad", "deleted", "scam"))
 	}
-	if ignored != 5 {
-		t.Errorf("应忽略 5 个（正常消息/不存在/重复/0/负数），得到 %d", ignored)
-	}
-
-	// 限量 20：26 个候选里只留 20 个，其余计入 ignored。
-	ids := []int64{adID}
-	for i := 0; i < ruleAgentEvidenceMax+5; i++ {
-		ids = append(ids, insertRuleAgentLog(t, b, "批量广告", "ad", "deleted", "scam"))
-	}
-	valid, ignored = run.filterEvidence(ids)
-	if len(valid) != ruleAgentEvidenceMax {
-		t.Errorf("最多保留 %d 个证据，得到 %d", ruleAgentEvidenceMax, len(valid))
-	}
-	if ignored != 6 {
-		t.Errorf("26 个候选应忽略 6 个超限，得到 %d", ignored)
+	result, err := run.assessRule(t.Context(), "办理贷款加微信", ids)
+	want := append([]int64{adID}, ids[8:8+ruleAgentEvidenceMax-1]...)
+	if err != nil || !slices.Equal(result.evidence, want) {
+		t.Errorf("只保留匹配且未撤销的广告，去重并限量：want=%v got=%v err=%v", want, result.evidence, err)
 	}
 }
 
-// TestRuleAgentCreateRuleAllowsMultiplePerRun：同一轮连续创建不同 pattern
-// 都写库，createdRuleIDs 累计，成功不增加失败计数。
-func TestRuleAgentCreateRuleAllowsMultiplePerRun(t *testing.T) {
+func TestRuleAgentCreateRuleLimitsPerRun(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
-	insertRuleAgentLog(t, b, "广告文案一", "ad", "deleted", "scam")
-	insertRuleAgentLog(t, b, "广告文案二", "ad", "deleted", "promo")
-
+	patterns := []string{"办理贷款加微信", "博彩娱乐送彩金", "刷单日结联系", "高薪招聘私聊"}
+	for _, pattern := range patterns {
+		insertRuleAgentLog(t, b, pattern+" 业务经理", "ad", "deleted", "scam")
+		insertRuleAgentLog(t, b, pattern+" 渠道专员", "ad", "deleted", "scam")
+		insertRuleAgentLog(t, b, pattern+" 立即报名", "ad", "deleted", "scam")
+	}
 	run := &ruleAgentRun{sh: b.Shared, ctx: context.Background()}
-	if got := run.createRule(context.Background(), createRuleArgs{
-		Name: "规则一", Pattern: "广告文案一"}); !strings.Contains(got, "创建成功") {
-		t.Fatalf("第一条应创建成功，得到 %q", got)
+	for index, pattern := range patterns {
+		got := run.createRule(t.Context(), createRuleArgs{Name: pattern, Pattern: pattern})
+		if strings.Contains(got, "创建成功") != (index < 3) {
+			t.Fatalf("第 %d 条：%q", index+1, got)
+		}
 	}
-	if got := run.createRule(context.Background(), createRuleArgs{
-		Name: "规则二", Pattern: "广告文案二"}); !strings.Contains(got, "创建成功") {
-		t.Fatalf("第二条也应创建成功，得到 %q", got)
-	}
-	if len(run.createdRuleIDs) != 2 || run.createFails != 0 {
-		t.Errorf("createdRuleIDs=%v createFails=%d", run.createdRuleIDs, run.createFails)
-	}
-	var n int
-	if err := b.Store.Read.QueryRow(`SELECT COUNT(*) FROM ad_rules`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Errorf("库里应有 2 条规则，得到 %d", n)
+	if len(run.createdRuleIDs) != 3 || len(b.Cache.Snap().AdRules) != 3 {
+		t.Errorf("本轮应只创建前三条规则，得到 %v", run.createdRuleIDs)
 	}
 }
 
@@ -1155,16 +1231,21 @@ func TestRuleAgentCreatesMultipleRules(t *testing.T) {
 		switch n {
 		case 1:
 			w.Write([]byte(oaToolCallReply("c1", "create_rule", map[string]any{
-				"name": "规则一", "pattern": "办理贷款", "category": "promo"})))
+				"name": "规则一", "pattern": "办理贷款加微信", "category": "promo"})))
 		case 2:
 			w.Write([]byte(oaToolCallReply("c2", "list_rules", map[string]any{})))
 		case 3:
 			w.Write([]byte(oaToolCallReply("c3", "create_rule", map[string]any{
-				"name": "规则二", "pattern": "博彩娱乐", "category": "gambling"})))
+				"name": "规则二", "pattern": "博彩娱乐送彩金", "category": "gambling"})))
 		default:
 			w.Write([]byte(oaTextReply("本轮完成，共两条。")))
 		}
 	})
+	insertRuleAgentLog(t, b, "快速办理贷款加微信 vx456", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "博彩娱乐送彩金 免费注册", "ad", "deleted", "gambling")
+	insertRuleAgentLog(t, b, "首次博彩娱乐送彩金", "ad", "deleted", "gambling")
+	insertRuleAgentLog(t, b, "开户博彩娱乐送彩金", "ad", "deleted", "gambling")
+	insertRuleAgentLog(t, b, "办理贷款加微信 低息放款", "ad", "deleted", "scam")
 	insertRuleAgentLog(t, b, "办理贷款加微信 vx123", "ad", "deleted", "scam")
 	insertRuleAgentLog(t, b, "博彩娱乐平台开户", "ad", "deleted", "gambling")
 
@@ -1192,8 +1273,7 @@ func TestRuleAgentCreatesMultipleRules(t *testing.T) {
 		WHERE id=?`, ids[0]).Scan(&adsTotal, &kinds); err != nil {
 		t.Fatal(err)
 	}
-	if adsTotal != 2 || !strings.Contains(kinds, `"kind":"scam"`) {
-		// 两条广告都在开始前入库：第一条规则的扫描窗口里 AdsTotal=2。
+	if adsTotal != 7 || !strings.Contains(kinds, `"kind":"scam"`) {
 		t.Errorf("AI 创建也要落覆盖率：ads=%d kinds=%s", adsTotal, kinds)
 	}
 	if result, _ := st["result"].(string); !strings.Contains(result, "2 条") {
@@ -1232,12 +1312,14 @@ func TestRuleAgentCreateFailsResetOnSuccess(t *testing.T) {
 				map[string]any{"name": "坏规则", "pattern": "["})))
 		case 3:
 			w.Write([]byte(oaToolCallReply("c3", "create_rule", map[string]any{
-				"name": "好规则", "pattern": "办理贷款"})))
+				"name": "好规则", "pattern": "办理贷款加微信"})))
 		default:
 			w.Write([]byte(oaTextReply("收尾。")))
 		}
 	})
 	insertRuleAgentLog(t, b, "办理贷款加微信", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "快速办理贷款加微信", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "今日办理贷款加微信", "ad", "deleted", "scam")
 
 	if err := StartRuleDiscovery(b.Shared, 7); err != nil {
 		t.Fatalf("启动失败: %v", err)
@@ -1259,19 +1341,22 @@ func TestRuleAgentCreateFailsResetOnSuccess(t *testing.T) {
 // 广告证据写进 note，并在工具结果里注明忽略数量。
 func TestRuleAgentCreateRuleNotesOnlyValidEvidence(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
-	adID := insertRuleAgentLog(t, b, "有效广告证据", "ad", "deleted", "scam")
+	adID := insertRuleAgentLog(t, b, "办理贷款加微信", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "快速办理贷款加微信", "ad", "deleted", "scam")
+	insertRuleAgentLog(t, b, "今日办理贷款加微信", "ad", "deleted", "scam")
 	cleanID := insertRuleAgentLog(t, b, "正常消息", "clean", "none", "")
+	otherID := insertRuleAgentLog(t, b, "其他广告", "ad", "deleted", "scam")
 
 	run := &ruleAgentRun{sh: b.Shared, ctx: context.Background()}
 	got := run.createRule(context.Background(), createRuleArgs{
-		Name: "证据校验", Category: "promo", Pattern: "有效广告证据",
+		Name: "证据校验", Category: "promo", Pattern: "办理贷款加微信",
 		Note:        "理由：测试",
-		EvidenceIDs: []int64{adID, cleanID, 99999},
+		EvidenceIDs: []int64{adID, cleanID, 99999, otherID},
 	})
 	if !strings.Contains(got, "创建成功") {
 		t.Fatalf("应创建成功，得到 %q", got)
 	}
-	if !strings.Contains(got, "已忽略 2 个") {
+	if !strings.Contains(got, "已忽略 3 个") {
 		t.Errorf("工具结果应注明忽略数量，得到 %q", got)
 	}
 
@@ -1282,7 +1367,7 @@ func TestRuleAgentCreateRuleNotesOnlyValidEvidence(t *testing.T) {
 	if !strings.Contains(note, "#"+itoa(adID)) {
 		t.Errorf("note 应列出有效证据 #%d：%q", adID, note)
 	}
-	if strings.Contains(note, "#"+itoa(cleanID)) || strings.Contains(note, "#99999") {
+	if strings.Contains(note, "#"+itoa(cleanID)) || strings.Contains(note, "#99999") || strings.Contains(note, "#"+itoa(otherID)) {
 		t.Errorf("note 不应列出无效/非广告证据：%q", note)
 	}
 }
@@ -1424,5 +1509,23 @@ func TestRuleAgentAutoDiscovery(t *testing.T) {
 	}
 	if calls.Load() != before {
 		t.Error("被覆盖时不应请求模型")
+	}
+}
+
+func TestRuleAgentAutoRejectAdvancesCursor(t *testing.T) {
+	var calls atomic.Int32
+	bot := ruleAgentTestBot(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.Write([]byte(oaToolCallReply(fmt.Sprint(calls.Add(1)), "create_rule", map[string]any{
+			"name": "证据不足", "pattern": "办理贷款加微信"})))
+	})
+	if err := bot.PutSetting("antiad_rule_auto", "1"); err != nil {
+		t.Fatal(err)
+	}
+	id := insertRuleAgentLog(t, bot, "办理贷款加微信 vx1", "ad", "deleted", "scam")
+	AutoRuleDiscovery(bot.Shared)
+	status := waitRuleAgentDone(t, 10*time.Second)
+	if calls.Load() != 3 || bot.Cache.Snap().SettingInt("antiad_rule_cursor", 0) != id {
+		t.Fatalf("同批规则已明确被拒，不应每小时重复请求：%v", status)
 	}
 }

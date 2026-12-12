@@ -1,8 +1,12 @@
 package antiad
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,6 +111,45 @@ func TestRuleCoverageByKind(t *testing.T) {
 	}
 	if empty.AdsTotal != 0 || empty.Coverage() != 0 || len(empty.Kinds) != 0 {
 		t.Errorf("空库应 AdsTotal=0 coverage=0 kinds 空，得到 %+v", empty)
+	}
+}
+
+func TestScanRulePatterns(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	longAd := "办理贷款加微信" + strings.Repeat("广", ruleSampleTextMax)
+	insertKindLog(t, bot, "ad", "deleted", "scam", longAd)
+	insertKindLog(t, bot, "ad", "deleted", "promo", "兼职加微信")
+	insertLog(t, bot, "clean", "none", "办理贷款只是咨询")
+	insertLog(t, bot, "ad", "undone", "加微信被误判")
+	insertLog(t, bot, "skipped", "none", "加微信未送检")
+	var hits []string
+	scans := []ruleScan{
+		{re: regexp.MustCompile("办理贷款"), onAdHit: func(_ int64, text string) { hits = append(hits, "贷款:"+text) }},
+		{re: regexp.MustCompile("加微信"), onAdHit: func(_ int64, text string) { hits = append(hits, "微信:"+text) }},
+	}
+	if err := scanRulePatterns(t.Context(), bot.Shared, scans); err != nil {
+		t.Fatal(err)
+	}
+	loan, contact := scans[0].result, scans[1].result
+	if loan.Pattern != "办理贷款" || loan.Scanned != 5 || loan.Matched != 2 || loan.TP != 1 || loan.FP != 1 ||
+		loan.Undone != 0 || loan.AdsTotal != 2 || len(loan.FPSamples) != 1 || loan.FPSamples[0].Verdict != "clean" ||
+		len(loan.TPSamples) != 1 || len([]rune(loan.TPSamples[0].Text)) != ruleSampleTextMax {
+		t.Errorf("贷款规则统计不正确：%+v", loan)
+	}
+	if contact.Pattern != "加微信" || contact.Scanned != 5 || contact.Matched != 4 || contact.TP != 2 || contact.FP != 1 ||
+		contact.Undone != 1 || contact.Neutral != 1 || contact.AdsTotal != 2 || len(contact.UndoneSamples) != 1 ||
+		len(contact.TPSamples) != 2 || contact.TPSamples[0].Text != "兼职加微信" || !slices.Equal(contact.FPSamples, contact.UndoneSamples) {
+		t.Errorf("联系方式规则统计不正确：%+v", contact)
+	}
+	if len(loan.Kinds) != 2 || len(contact.Kinds) != 2 || loan.Kinds[0].Matched != 0 || contact.Kinds[0].Matched != 1 ||
+		!slices.Equal(hits, []string{"微信:兼职加微信", "贷款:" + longAd, "微信:" + longAd}) {
+		t.Errorf("每条规则应独立统计，并按流水顺序收到完整命中正文：%v %v %v", loan.Kinds, contact.Kinds, hits)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scans[1].onAdHit = func(int64, string) { cancel() }
+	if err := scanRulePatterns(ctx, bot.Shared, scans); !errors.Is(err, errRuleScanStopped) {
+		t.Errorf("批量扫描取消后应返回已停止，得到 %v", err)
 	}
 }
 

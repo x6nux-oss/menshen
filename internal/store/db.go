@@ -458,6 +458,7 @@ CREATE TABLE IF NOT EXISTS ad_rules (
   category       TEXT    NOT NULL DEFAULT '',
   note           TEXT    NOT NULL DEFAULT '',
   source         TEXT    NOT NULL DEFAULT 'ai',
+  ai_managed     INTEGER NOT NULL DEFAULT 0,
   enabled        INTEGER NOT NULL DEFAULT 0,
   enforce        INTEGER NOT NULL DEFAULT 0,
   hits           INTEGER NOT NULL DEFAULT 0,
@@ -661,6 +662,7 @@ func migrate(db *sql.DB) error {
 		// 类型细分（JSON）。老库默认 0/空串，前端按未测过覆盖率展示。
 		{"ad_rules", "last_ads_total", "INTEGER NOT NULL DEFAULT 0"},
 		{"ad_rules", "last_kinds", "TEXT NOT NULL DEFAULT ''"},
+		{"ad_rules", "ai_managed", "INTEGER NOT NULL DEFAULT 0"},
 		// lifted_at：这条处罚被人工解除（或申诉撤销）的时刻。
 		// 永久禁言没有到期时间，靠时间窗推断是否仍在限制中会把
 		// 已解除的也一直列出来，所以解除时要落一个显式标记。

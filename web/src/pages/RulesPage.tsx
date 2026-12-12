@@ -6,15 +6,13 @@
 // - 详情：全库误封测试（FP/已撤销样本红色高亮，TP 样本可折叠）、启用/强制
 //   开关（乐观更新；强制受服务端防误封门约束：未测试或 fp/undone>0 时禁用）、
 //   删除确认（写明规则名与后果）。
-import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { Plus, TestTube } from 'lucide-react'
+import { useState } from 'react'
 import { errorStatus } from '../api/client'
-import { miniQueryKeys, useMiniState, useRuleAgent, useRules } from '../api/hooks'
+import { useMiniState, useRules } from '../api/hooks'
 import { useOptimisticRulesMutation, useRulesMutation } from '../api/mutations'
 import type {
   Rule,
-  RuleAgent,
-  RuleAgentStartResp,
   RuleKindStat,
   RuleSample,
   RuleSaveResp,
@@ -23,6 +21,7 @@ import type {
 import { actionLabel, displayTz, fmtTS, verdictLabel } from '../lib/format'
 import { useNav, usePageParam } from '../nav'
 import { EmptyState, ErrorState, Skeletons, useToast } from '../components/feedback'
+import { RuleAgentPanel } from '../components/RuleAgentPanel'
 import {
   ChatRef,
   Chip,
@@ -102,22 +101,11 @@ function KindCoverageList({ kinds }: { kinds: RuleKindStat[] }) {
   )
 }
 
-/** agentStatus 把 Agent 运行态归成状态徽标（空闲/运行中/已完成/失败）。 */
-function agentStatus(agent: RuleAgent | undefined): {
-  label: string
-  tone: 'ok' | 'no' | 'warn' | 'neutral'
-} {
-  if (agent?.running) return { label: '运行中', tone: 'warn' }
-  if (agent?.error) return { label: '失败', tone: 'no' }
-  if (agent && (agent.result !== '' || agent.finished_at > 0)) {
-    return { label: '已完成', tone: 'ok' }
-  }
-  return { label: '空闲', tone: 'neutral' }
-}
-
 /** sourceLabel 规则来源文案；未知来源原样显示。 */
 function sourceLabel(source: string): string {
   if (source === 'ai') return 'AI 发现'
+  if (source === 'ai_retired') return 'AI 审查停用'
+  if (source === 'manual') return '手动新增'
   if (source === 'builtin') return '内置'
   return source || '未知'
 }
@@ -171,130 +159,6 @@ function TpFpValue({ rule }: { rule: Rule }) {
       <span className={rule.last_fp > 0 ? 'text-destructive' : undefined}>FP {rule.last_fp}</span>
       {cov !== null && <> · 覆盖 {cov}</>}
     </span>
-  )
-}
-
-/** AgentCard 是规则发现 Agent 的状态卡：只显示运行状态、启停与最终结果。 */
-function AgentCard() {
-  const queryClient = useQueryClient()
-  const toast = useToast()
-  const agentQuery = useRuleAgent(true)
-  const startMut = useRulesMutation<RuleAgentStartResp>()
-  const stopMut = useRulesMutation<{ ok: boolean; stopped: boolean }>()
-  const wasRunning = useRef(false)
-
-  const agent = agentQuery.data?.agent
-  const running = agent?.running ?? false
-  const stepsCount = agent?.steps_count ?? 0
-  const targetLogId = agent?.target_log_id ?? 0
-  const status = agentQuery.isError
-    ? { label: '失败', tone: 'no' as const }
-    : agentStatus(agent)
-  const ended =
-    agent !== undefined &&
-    (agent.error !== '' || agent.result !== '' || agent.created_rule_id > 0)
-
-  // 运行 → 结束的跳变：Agent 可能刚写入了新规则，刷新规则列表。
-  useEffect(() => {
-    if (wasRunning.current && !running) {
-      void queryClient.invalidateQueries({ queryKey: miniQueryKeys.rules })
-    }
-    wasRunning.current = running
-  }, [running, queryClient])
-
-  function start() {
-    startMut.mutate(
-      { action: 'agent_start' },
-      {
-        // 竞态防护：挂载期的 agent_status 可能还在途，等它回来时若直接
-        // setQueryData 会被旧响应覆盖（running 变回 false、轮询停掉、状态
-        // 不再刷新）。先取消在途请求，再写启动态，最后失效重取确认真值。
-        onSuccess: async (resp) => {
-          if (resp.agent) {
-            await queryClient.cancelQueries({ queryKey: miniQueryKeys.rulesAgent })
-            queryClient.setQueryData(miniQueryKeys.rulesAgent, { agent: resp.agent })
-            await queryClient.invalidateQueries({ queryKey: miniQueryKeys.rulesAgent })
-          }
-          toast('已开始规则发现，完成后会给出新规则')
-        },
-        onError: (err) => toast(err.message),
-      },
-    )
-  }
-
-  function stop() {
-    stopMut.mutate(
-      { action: 'agent_stop' },
-      {
-        onSuccess: (resp) =>
-          toast(resp.stopped ? '已请求停止，当前步骤结束后收尾' : '当前没有在运行的发现任务'),
-        onError: (err) => toast(err.message),
-      },
-    )
-  }
-
-  return (
-    <SectionCard title="AI 规则发现">
-      <div className="px-4 py-3">
-        <div className="flex items-center gap-2">
-          <Badge tone={status.tone}>{status.label}</Badge>
-          {agentQuery.isError ? (
-            <>
-              <p className="min-w-0 flex-1 text-[13px] leading-normal text-destructive">
-                状态读取失败
-              </p>
-              <Button size="sm" variant="ghost" onClick={() => void agentQuery.refetch()}>
-                重试
-              </Button>
-            </>
-          ) : (
-            <p className="text-[13px] leading-normal text-muted-foreground">
-              {running
-                ? targetLogId > 0
-                  ? `正在针对记录 #${targetLogId} 总结必封规则…已执行 ${stepsCount} 步`
-                  : `正在从历史封禁里总结必封规则…已执行 ${stepsCount} 步`
-                : '让 AI 扫描历史封禁生成规则；无误封的会自动启用（仅作为判定证据）。'}
-            </p>
-          )}
-        </div>
-        <div className="mt-3 flex gap-2">
-          <Button
-            size="sm"
-            disabled={running || startMut.isPending || stopMut.isPending}
-            onClick={start}
-          >
-            {startMut.isPending && <Spinner size={14} />}
-            开始发现
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!running || stopMut.isPending || startMut.isPending}
-            onClick={stop}
-            className="text-destructive"
-          >
-            {stopMut.isPending && <Spinner size={14} />}
-            停止
-          </Button>
-        </div>
-      </div>
-
-      {!running && ended && agent !== undefined && (
-        <div className="border-t border-border px-4 py-3">
-          {agent.error !== '' ? (
-            <p className="text-[13px] leading-relaxed text-destructive">失败：{agent.error}</p>
-          ) : (
-            agent.result !== '' && <p className="text-[13px] leading-relaxed">{agent.result}</p>
-          )}
-          {(agent.created_rule_ids ?? []).length > 0 && (
-            <p className="mt-1 text-[13px] text-muted-foreground">
-              本轮创建规则：{(agent.created_rule_ids ?? []).map((id) => `#${id}`).join('、')}
-              ，可在下方列表查看与测试
-            </p>
-          )}
-        </div>
-      )}
-    </SectionCard>
   )
 }
 
@@ -396,7 +260,9 @@ export function RulesPage() {
 
   return (
     <div data-testid="rules-page">
-      <AgentCard />
+      <SectionCard title="AI 规则发现与审查" className="px-4 py-3">
+        <RuleAgentPanel />
+      </SectionCard>
 
       {rulesQuery.isError ? (
         <ErrorState
@@ -422,10 +288,10 @@ export function RulesPage() {
               }}
               className="h-7.5 px-2 text-[13px]"
             >
-              测试正则
+              <TestTube aria-hidden /> 测试正则
             </Button>
             <Button size="sm" variant="ghost" onClick={openAdd} className="h-7.5 px-2 text-[13px]">
-              ＋ 手动新增
+              <Plus aria-hidden /> 手动新增
             </Button>
           </div>
           <div className="mb-1.5 flex flex-col gap-1.5 px-2">
@@ -788,7 +654,6 @@ export function RuleDetailPage({ id }: { id: number }) {
   const rulesQuery = useRules(main)
 
   const toggleMut = useOptimisticRulesMutation()
-  const enforceMut = useOptimisticRulesMutation()
   const testMut = useRulesMutation<{ test: RuleTest }>()
   const removeMut = useRulesMutation()
 
@@ -815,7 +680,7 @@ export function RuleDetailPage({ id }: { id: number }) {
   // 防误封门与服务端一致：未启用 / 从未测试 / fp 或 undone>0 时禁止开启强制；
   // 已开启的强制始终允许关闭（关闭不受门限制）。
   const enforceBlocked = !rule.enabled || rule.last_tested_at === 0 || rule.last_fp > 0 || rule.last_undone > 0
-  const enforceDisabled = enforceMut.isPending || (!rule.enforce && enforceBlocked)
+  const enforceDisabled = toggleMut.isPending || (!rule.enforce && enforceBlocked)
 
   function toggleEnabled(next: boolean) {
     toggleMut.mutate(
@@ -825,7 +690,7 @@ export function RuleDetailPage({ id }: { id: number }) {
         apply: (data) => ({
           ...data,
           rules: data.rules.map((r) =>
-            r.id === id ? { ...r, enabled: next, enforce: next ? r.enforce : false } : r,
+            r.id === id ? { ...r, enabled: next, enforce: next && r.enforce, ai_managed: false } : r,
           ),
         }),
       },
@@ -838,17 +703,33 @@ export function RuleDetailPage({ id }: { id: number }) {
   }
 
   function toggleEnforce(next: boolean) {
-    enforceMut.mutate(
+    toggleMut.mutate(
       {
         body: { action: 'enforce', id, enforce: next },
         apply: (data) => ({
           ...data,
-          rules: data.rules.map((r) => (r.id === id ? { ...r, enforce: next } : r)),
+          rules: data.rules.map((r) => (r.id === id ? { ...r, enforce: next, ai_managed: false } : r)),
         }),
       },
       {
         onSuccess: () => toast(next ? '已开启强制：命中即最高档处置' : '已关闭强制'),
         onError: (err) => toast(err.message),
+      },
+    )
+  }
+
+  function toggleManaged(on: boolean) {
+    toggleMut.mutate(
+      {
+        body: { action: 'managed', id, on },
+        apply: (data) => ({
+          ...data,
+          rules: data.rules.map((row) => (row.id === id ? { ...row, ai_managed: on } : row)),
+        }),
+      },
+      {
+        onSuccess: () => toast(on ? '已开启 AI 托管' : '已取消 AI 托管'),
+        onError: (error) => toast(error.message),
       },
     )
   }
@@ -918,7 +799,7 @@ export function RuleDetailPage({ id }: { id: number }) {
           primary="启用"
           secondary={
             rule.enabled
-              ? '命中会作为证据注入判定 prompt；关闭时强制也一并关闭'
+              ? '非强制命中先删消息、临时禁言，再交 AI 复判；停用时一并关闭强制'
               : '候选规则不参与判定；启用后才可测试与开启强制'
           }
           checked={rule.enabled}
@@ -932,6 +813,15 @@ export function RuleDetailPage({ id }: { id: number }) {
           disabled={enforceDisabled}
           onChange={toggleEnforce}
         />
+        {rule.source === 'ai' && rule.enabled && !rule.enforce && (
+          <SwitchRow
+            primary="AI 托管"
+            secondary="允许 AI 审查时修改、合并本条规则。手动编辑、启停或切换强制会取消托管。"
+            checked={rule.ai_managed === true}
+            disabled={toggleMut.isPending}
+            onChange={toggleManaged}
+          />
+        )}
       </SectionCard>
 
       <SectionCard title="全库误封测试">

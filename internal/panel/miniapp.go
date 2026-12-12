@@ -1311,7 +1311,8 @@ func miniRules(sh *core.Shared, w http.ResponseWriter, uid int64, body map[strin
 		return
 	}
 	id := miniInt(body, "id")
-	switch miniStr(body, "action") {
+	action := miniStr(body, "action")
+	switch action {
 	case "list":
 		rules, err := antiad.ListRules(sh)
 		if err != nil {
@@ -1346,13 +1347,20 @@ func miniRules(sh *core.Shared, w http.ResponseWriter, uid int64, body map[strin
 			return
 		}
 		miniOK(w, map[string]any{"ok": true, "id": id, "test": miniRuleTestJSON(sh, res)})
-	case "toggle", "enforce", "remove":
+	case "toggle", "enforce", "managed", "remove":
 		var err error
-		switch miniStr(body, "action") {
+		switch action {
 		case "toggle":
 			err = antiad.SetRuleEnabled(sh, id, miniBool(body, "enabled"))
 		case "enforce":
 			err = antiad.SetRuleEnforce(sh, id, miniBool(body, "enforce"))
+		case "managed":
+			on, ok := body["on"].(bool)
+			if !ok {
+				miniErr(w, http.StatusBadRequest, "托管开关 on 必须是布尔值")
+				return
+			}
+			err = antiad.SetRuleManaged(sh, id, on)
 		default:
 			err = antiad.DeleteRule(sh, id)
 		}
@@ -1361,13 +1369,15 @@ func miniRules(sh *core.Shared, w http.ResponseWriter, uid int64, body map[strin
 			return
 		}
 		miniOK(w, map[string]any{"ok": true})
-	case "agent_start":
+	case "agent_start", "agent_review":
 		// 启动一轮 AI 规则发现（单飞、后台跑）。失败原因（没有 OpenAI
 		// 兼容上游、已在运行、指定记录不合法等）直接回给前端。
 		// 带 record_id 时进入指定记录模式：围绕该条已确认广告写规则，
 		// 工具不受限，仍可搜索同类形态。
 		var err error
-		if id := miniInt(body, "record_id"); id > 0 {
+		if action == "agent_review" {
+			err = antiad.StartRuleReview(sh, uid)
+		} else if id := miniInt(body, "record_id"); id > 0 {
 			err = antiad.StartRuleDiscoveryForRecord(sh, uid, id)
 		} else {
 			err = antiad.StartRuleDiscovery(sh, uid)

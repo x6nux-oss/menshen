@@ -54,7 +54,11 @@ var shapeStrip = strings.NewReplacer(
 // 号商模板都在 bio。bio 为空 → 空串，不参与复用。有效字母不足 4 个或只剩
 // 占位符同样返回空串（没有区分度）。
 func profileShape(p senderProfile) string {
-	src := strings.TrimSpace(p.Bio)
+	return textShape(p.Bio)
+}
+
+func textShape(text string) string {
+	src := strings.TrimSpace(text)
 	if src == "" {
 		return ""
 	}

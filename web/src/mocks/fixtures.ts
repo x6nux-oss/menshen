@@ -215,6 +215,8 @@ export const mockState: State = {
     antiad_hedge_minutes: "5",
     antiad_hedge_fanout: "2",
     antiad_rule_model: "",
+    antiad_rule_auto: "0",
+    antiad_rule_review_auto: "0",
     antiad_so_trust: "95",
     antiad_pre_act_conf: "75",
     antiad_severe_mute: "2",

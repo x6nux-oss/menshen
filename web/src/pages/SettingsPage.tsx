@@ -71,6 +71,11 @@ const MASTER_TOGGLES: { key: string; label: string; hint: string }[] = [
     label: 'AI 规则发现自动运行',
     hint: '每小时最多一次：出现现有规则覆盖不到的新广告时自动运行，会调用模型',
   },
+  {
+    key: 'antiad_rule_review_auto',
+    label: 'AI 规则自动审查与合并',
+    hint: '每天最多一轮，使用规则发现模型，仅改动已托管的规则',
+  },
 ]
 
 type ModelWhich = 'so' | 'llm' | 'rule'

@@ -1,10 +1,12 @@
 // AI 必封规则（主管理员）：规则列表、发现 Agent、新建/测试/启停/强制/删除。
+import { Plus, TestTube } from 'lucide-react'
 import { useState } from 'react'
 import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from '../../components/ui'
-import { useRuleAgent, useRules, useMiniState } from '../../api/hooks'
+import { useRules, useMiniState } from '../../api/hooks'
 import { useRulesMutation } from '../../api/mutations'
 import { fmtTS } from '../../lib/format'
 import { SearchField } from '../../components/mobile'
+import { RuleAgentPanel } from '../../components/RuleAgentPanel'
 import { CardBlock, ConfirmButton, DataTable, InfoList, MonoText, PageHeader, StatCard, StatusBadge, Toolbar } from '../components'
 import type { Column } from '../components'
 import { useRunFeedback } from '../feedback'
@@ -22,7 +24,6 @@ export function RulesView() {
   const run = useRunFeedback()
   const main = state.data?.me.main ?? false
   const rules = useRules(main)
-  const agent = useRuleAgent(main)
   const mut = useRulesMutation()
 
   const [q, setQ] = useState('')
@@ -97,48 +98,23 @@ export function RulesView() {
     },
   ]
 
-  const a = agent.data?.agent
-
   return (
     <>
       <PageHeader
         title="AI 必封规则"
-        subtitle="命中即处置或作为判定证据；强制开关需零误封才能打开"
+        subtitle="非强制命中先删消息、临时禁言，再交 AI 复判；强制需通过零误封测试"
         actions={
           <>
             <Button variant="outline" onClick={() => setTestOpen(true)}>
-              测试正则
+              <TestTube aria-hidden /> 测试正则
             </Button>
-            <Button onClick={() => setSaveOpen(true)}>＋ 新建规则</Button>
+            <Button onClick={() => setSaveOpen(true)}><Plus aria-hidden /> 新建规则</Button>
           </>
         }
       />
 
-      <CardBlock
-        title="规则发现"
-        actions={
-          a?.running ? (
-            <Button size="sm" variant="outline" className="text-destructive" disabled={mut.isPending} onClick={() => run(mut.mutateAsync({ action: 'agent_stop' }), '已停止')}>
-              停止
-            </Button>
-          ) : (
-            <Button size="sm" disabled={mut.isPending} onClick={() => run(mut.mutateAsync({ action: 'agent_start' }), '已启动')}>
-              开始发现
-            </Button>
-          )
-        }
-      >
-        {a?.running ? (
-          <span className="text-[13.5px]">
-            运行中（已 {a.steps_count} 步）
-            {a.target_log_id > 0 ? ` · 针对记录 #${a.target_log_id}` : ' · 全库模式'}
-            {a.started_at ? ` · 开始于 ${fmtTS(a.started_at)}` : ''}
-          </span>
-        ) : (
-          <span className="text-[13px] leading-relaxed text-muted-foreground">
-            {a?.result || a?.error || '未在运行。启动后 Agent 会从历史封禁流水里探索规则，一轮可能持续几十分钟。'}
-          </span>
-        )}
+      <CardBlock title="规则发现与审查">
+        <RuleAgentPanel />
       </CardBlock>
 
       <Toolbar>
@@ -349,7 +325,7 @@ export function RuleDetailView({ id }: { id: number }) {
   const run = useRunFeedback()
   const main = state.data?.me.main ?? false
   const rules = useRules(main)
-  const mut = useRulesMutation<{ test: RuleTest }>()
+  const mut = useRulesMutation<{ test?: RuleTest }>()
 
   if (!main) {
     return (
@@ -366,12 +342,13 @@ export function RuleDetailView({ id }: { id: number }) {
       </CardBlock>
     )
   }
+  const canManage = rule.source === 'ai' && rule.enabled && !rule.enforce
 
   return (
     <>
       <PageHeader
         title={rule.name}
-        subtitle={`规则 #${rule.id} · ${rule.source}`}
+        subtitle={`规则 #${rule.id} · ${rule.source === 'ai_retired' ? 'AI 审查停用' : rule.source}`}
         actions={
           <div className="flex gap-1">
             <StatusBadge info={rule.enabled ? { label: '启用', tone: 'ok' } : { label: '候选', tone: 'neutral' }} />
@@ -387,7 +364,7 @@ export function RuleDetailView({ id }: { id: number }) {
       <CardBlock
         title="开关"
         actions={
-          <div className="flex gap-4">
+          <div className="flex flex-wrap gap-4">
             <div className="flex items-center gap-1">
               <span className="text-[13px]">启用</span>
               <Switch aria-label="启用规则" checked={rule.enabled} disabled={mut.isPending} onCheckedChange={(checked) => run(mut.mutateAsync({ action: 'toggle', id, enabled: checked }), '已更新')} />
@@ -401,11 +378,23 @@ export function RuleDetailView({ id }: { id: number }) {
                 onCheckedChange={(checked) => run(mut.mutateAsync({ action: 'enforce', id, enforce: checked }), '已更新')}
               />
             </div>
+            {canManage && (
+              <div className="flex items-center gap-1">
+                <span className="text-[13px]">AI 托管</span>
+                <Switch
+                  aria-label="AI 托管"
+                  checked={rule.ai_managed === true}
+                  disabled={mut.isPending}
+                  onCheckedChange={(on) => run(mut.mutateAsync({ action: 'managed', id, on }), '已更新')}
+                />
+              </div>
+            )}
           </div>
         }
       >
         <span className="text-[12.5px] leading-relaxed text-muted-foreground">
-          强制需启用、测试过且零误封；未强制时命中作为证据交复判定案。
+          强制需启用、测试过且零误封；非强制命中先删消息、临时禁言，再交 AI 复判。
+          {canManage && '托管允许 AI 审查时修改、合并本条规则。手动编辑、启停或切换强制会取消托管。'}
         </span>
       </CardBlock>
 
@@ -424,7 +413,7 @@ export function RuleDetailView({ id }: { id: number }) {
             重新跑全库测试
           </Button>
         </div>
-        {mut.data && (
+        {mut.data?.test && (
           <div className="mt-4">
             <TestSummary test={mut.data.test} />
           </div>

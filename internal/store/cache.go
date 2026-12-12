@@ -125,7 +125,9 @@ var settingDefaults = map[string]string{
 	// 规则发现自动运行：1 = 每小时最多一轮，且只在有**新的未覆盖广告**时
 	// 才真正启动（游标 antiad_rule_cursor 累积）；0 = 只在 Mini App 手动运行。
 	// 一轮会反复调模型、可能持续几十分钟，默认关以避免意外开销。
-	"antiad_rule_auto": "0",
+	"antiad_rule_auto":        "0",
+	"antiad_rule_review_auto": "0",
+	"antiad_rule_review_at":   "0",
 	// antiad_rule_cursor 是自动运行的内部游标：已处理到的 antiad_log id。
 	// 不在面板暴露，只由 AutoRuleDiscovery/规则发现结束时推进。
 	"antiad_rule_cursor": "0",
@@ -943,7 +945,7 @@ func (c *Cache) loadTenancy(snap *Snapshot, q rowQueryer) error {
 func (c *Cache) loadAdRules(snap *Snapshot, q rowQueryer) error {
 	rows, err := q.Query(`SELECT id,name,pattern,category,note,source,enabled,
 		enforce,hits,last_matched,last_tp,last_fp,last_undone,last_scanned,
-		last_tested_at,created_at FROM ad_rules ORDER BY id`)
+		last_tested_at,created_at FROM ad_rules WHERE source<>'ai_retired' ORDER BY id`)
 	if err != nil {
 		return err
 	}

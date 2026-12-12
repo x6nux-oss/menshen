@@ -1750,11 +1750,11 @@ func TestMiniRulesCRUD(t *testing.T) {
 	sub := signInitData(t, testToken2, map[string]string{
 		"auth_date": strconv.FormatInt(env.now, 10), "user": `{"id":888}`})
 
-	// 次管：403。
-	w := miniDo(t, env.h, testToken2, sub, 43, "rules",
-		map[string]any{"action": "list"})
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("次管访问必封规则应 403，得到 %d：%s", w.Code, w.Body.String())
+	for _, action := range []string{"list", "managed", "agent_review"} {
+		response := miniDo(t, env.h, testToken2, sub, 43, "rules", map[string]any{"action": action})
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("次管访问 %s 应 403，得到 %d：%s", action, response.Code, response.Body.String())
+		}
 	}
 
 	mainDo := func(body map[string]any) *httptest.ResponseRecorder {
@@ -1790,7 +1790,7 @@ func TestMiniRulesCRUD(t *testing.T) {
 	}
 
 	// 保存：自动测试应报 1 条误封。
-	w = mainDo(map[string]any{"action": "save", "name": "Mini 规则",
+	w := mainDo(map[string]any{"action": "save", "name": "Mini 规则",
 		"pattern": "minirule测试词", "category": "promo", "note": "说明"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("主管理员保存应 200，得到 %d：%s", w.Code, w.Body.String())
@@ -1935,7 +1935,7 @@ func TestMiniRulesCRUD(t *testing.T) {
 	if row["last_ads_total"].(float64) != 1 {
 		t.Errorf("列表应带覆盖率分母：%v", row["last_ads_total"])
 	}
-	if row["source"] != "ai" || row["enabled"] != true || row["enforce"] != true {
+	if row["source"] != "manual" || row["ai_managed"] != false || row["enabled"] != true || row["enforce"] != true {
 		t.Errorf("列表内容不对：%v", row)
 	}
 
@@ -2015,6 +2015,26 @@ func TestMiniRulesCRUD(t *testing.T) {
 	if cleanEnabled != 1 || cleanEnforce != 0 {
 		t.Errorf("无误封的新规则应默认启用且不强制，得到 %d/%d",
 			cleanEnabled, cleanEnforce)
+	}
+	if w = mainDo(map[string]any{"action": "managed", "id": cleanID, "on": true}); w.Code != http.StatusBadRequest {
+		t.Fatalf("手工规则不得托管：%d %s", w.Code, w.Body.String())
+	}
+	seed, err := sh.Store.Write.Exec(`INSERT INTO ad_rules (name,pattern,source,enabled) VALUES ('旧规则','旧规则','ai',1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, _ := seed.LastInsertId()
+	for _, on := range []bool{true, false} {
+		if w = mainDo(map[string]any{"action": "managed", "id": legacyID, "on": on}); w.Code != http.StatusOK {
+			t.Fatalf("设置托管失败：%d %s", w.Code, w.Body.String())
+		}
+		if w = mainDo(map[string]any{"action": "managed", "id": legacyID}); w.Code != http.StatusBadRequest {
+			t.Fatalf("缺少 on 应拒绝修改：%d %s", w.Code, w.Body.String())
+		}
+		listed := decode(mainDo(map[string]any{"action": "list"}))["rules"].([]any)
+		if got := listed[len(listed)-1].(map[string]any)["ai_managed"]; got != on {
+			t.Fatalf("托管状态应为 %v，得到 %v", on, got)
+		}
 	}
 }
 

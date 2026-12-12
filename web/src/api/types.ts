@@ -345,8 +345,8 @@ export interface Rule {
   pattern: string;
   category: string;
   note: string;
-  /** 来源：新建默认 'ai'（AI 发现/手动新增在后端都记这篇）。 */
   source: string;
+  ai_managed?: boolean;
   enabled: boolean;
   enforce: boolean;
   hits: number;
@@ -416,6 +416,7 @@ export interface RuleTest {
 
 export interface RuleAgent {
   running: boolean;
+  review?: boolean;
   started_at: number;
   finished_at: number;
   result: string;
@@ -434,7 +435,6 @@ export interface RuleAgentStatusResp {
   agent: RuleAgent;
 }
 
-/** RuleAgentStartResp 是 agent_start 的返回：带回刚启动时的初始运行态。 */
 export interface RuleAgentStartResp {
   ok: boolean;
   agent: RuleAgent;

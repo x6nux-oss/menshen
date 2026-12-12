@@ -7,6 +7,8 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { AdminNavProvider } from '../admin/nav'
+import { RuleDetailView, RulesView } from '../admin/views/RulesView'
 import { miniQueryKeys } from '../api/hooks'
 import type { Rule, RuleAgent, RuleSample, RuleTest, State } from '../api/types'
 import { mockRuleAgent, mockRuleTest, mockRules, mockState } from '../mocks/fixtures'
@@ -59,7 +61,83 @@ const undoneSample: RuleSample = {
   text: '（mock）已撤销的处罚样本。',
 }
 
+describe.each([
+  ['Mini App', RulesPage, RuleDetailPage],
+  ['桌面', RulesView, RuleDetailView],
+] as const)('%s AI 规则审查', (_surface, Rules, Detail) => {
+  it('启动审查与合并，复用运行状态，完成后显示报告并刷新列表', async () => {
+    let agent: RuleAgent = mockRuleAgent
+    const bodies = captureRules((body) => {
+      if (body.action === 'list') return ok({ rules: agent.result ? [mockRules[0]] : mockRules })
+      if (body.action === 'agent_review') agent = { ...agent, review: true, running: true }
+      return ok({ agent })
+    })
+    const { client } = renderPage(<AdminNavProvider><Rules /></AdminNavProvider>)
+    await screen.findByText(mockRules[1].name)
+    fireEvent.click(screen.getByRole('button', { name: '审查与合并' }))
+    expect(await screen.findByText(/正在审查与合并/)).toBeInTheDocument()
+    expect(bodies).toContainEqual({ action: 'agent_review' })
+    expect(screen.getByRole('button', { name: '停止' })).toBeEnabled()
+    agent = { ...agent, running: false, result: '审查完成，合并了 1 条规则' }
+    await act(async () => {
+      await client.refetchQueries({ queryKey: miniQueryKeys.rulesAgent })
+    })
+    expect(await screen.findByText(agent.result)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(mockRules[1].name)).not.toBeInTheDocument())
+  })
+
+  it('历史规则默认不托管，可分别开启和取消', async () => {
+    let rule = mockRules[0]
+    const bodies = captureRules((body) => {
+      if (body.action === 'list') return ok({ rules: [rule] })
+      if (body.action === 'managed') rule = { ...rule, ai_managed: body.on === true }
+      return ok()
+    })
+    renderPage(<Detail id={rule.id} />)
+    const toggle = await screen.findByRole('switch', { name: 'AI 托管' })
+    expect(toggle).not.toBeChecked()
+    for (const on of [true, false]) {
+      fireEvent.click(toggle)
+      await waitFor(() => expect(bodies).toContainEqual({ action: 'managed', id: rule.id, on }))
+      await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', String(on)))
+      await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled', 'true'))
+    }
+  })
+
+  it.each([{ source: 'manual' }, { source: 'builtin' }, { enforce: true }, { enabled: false }])(
+    '不允许托管 %o', async (overrides) => {
+      const rule = { ...mockRules[0], ...overrides }
+      captureRules(() => ok({ rules: [rule] }))
+      renderPage(<Detail id={rule.id} />)
+      await screen.findByText(rule.name)
+      expect(screen.queryByRole('switch', { name: 'AI 托管' })).not.toBeInTheDocument()
+    },
+  )
+})
+
 describe('RulesPage · Agent', () => {
+  it('首次查询就已审查完毕时也刷新列表', async () => {
+    let started = false
+    let finished = false
+    captureRules((body) => {
+      if (body.action === 'list') return ok({ rules: finished ? [mockRules[0]] : mockRules })
+      if (body.action === 'agent_review') {
+        started = true
+        return ok({ agent: { ...mockRuleAgent, running: true, review: true } })
+      }
+      if (body.action === 'agent_status' && started) {
+        finished = true
+        return ok({ agent: { ...mockRuleAgent, review: true, result: '快速审查完成' } })
+      }
+      return ok({ agent: mockRuleAgent })
+    })
+    renderPage(<RulesPage />)
+    await screen.findByText(mockRules[1].name)
+    fireEvent.click(screen.getByRole('button', { name: '审查与合并' }))
+    await screen.findByText('快速审查完成')
+    await waitFor(() => expect(screen.queryByText(mockRules[1].name)).not.toBeInTheDocument())
+  })
+
   it('空态 → 开始发现 → 运行中步骤（模型/工具）→ 完成并刷新列表', async () => {
     let agent: RuleAgent = { ...mockRuleAgent }
     let listCalls = 0
@@ -87,7 +165,7 @@ describe('RulesPage · Agent', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始发现' }))
     await waitFor(() => expect(bodies.some((b) => b.action === 'agent_start')).toBe(true))
     // 等 mutation 结算：onSuccess 会把初始运行态写进缓存，抢跑会被它盖掉。
-    expect(await screen.findByText('已开始规则发现，完成后会给出新规则')).toBeInTheDocument()
+    expect(await screen.findByText('已开始规则发现')).toBeInTheDocument()
 
     // 轮询返回运行中 + 已执行 2 步（只下发状态，不含步骤内容）。
     agent = {
@@ -179,7 +257,7 @@ describe('RulesPage · Agent', () => {
     await waitFor(() => expect(statusCalls).toBe(1))
 
     fireEvent.click(screen.getByRole('button', { name: '开始发现' }))
-    expect(await screen.findByText('已开始规则发现，完成后会给出新规则')).toBeInTheDocument()
+    expect(await screen.findByText('已开始规则发现')).toBeInTheDocument()
 
     // 迟到的空闲响应现在才 resolve：卡片必须保持 `运行中`。
     releaseSlow()
@@ -244,7 +322,7 @@ describe('RulesPage · Agent', () => {
 
     fail = false
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByText(/让 AI 扫描历史封禁生成规则/)).toBeInTheDocument()
+    expect(await screen.findByText(/每轮最多发现 3 条规则/)).toBeInTheDocument()
     expect(screen.queryByText('状态读取失败')).not.toBeInTheDocument()
   }, 15000)
 
@@ -312,7 +390,7 @@ describe('RulesPage · 列表与新增', () => {
     renderPage(<RulesPage />)
     await screen.findByText('还没有规则')
 
-    fireEvent.click(screen.getByText('＋ 手动新增'))
+    fireEvent.click(screen.getByRole('button', { name: '手动新增' }))
     expect(await screen.findByText('手动新增规则')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '押金话术' } })
     fireEvent.change(screen.getByLabelText('正则（RE2）'), { target: { value: '押金' } })

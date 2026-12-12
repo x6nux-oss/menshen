@@ -36,7 +36,19 @@ async function renderSettings() {
 describe.each([
   ['Mini App', SettingsPage],
   ['桌面', SettingsView],
-] as const)('%s 设置页的本地视觉模型', (_surface, Settings) => {
+] as const)('%s 设置页', (_surface, Settings) => {
+  it('AI 规则自动审查默认关闭，单独写全局开关', async () => {
+    const bodies: Record<string, unknown>[] = []
+    capturePost('set', bodies)
+    renderPage(<Settings />)
+    const toggle = await screen.findByRole('switch', { name: 'AI 规则自动审查与合并' })
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(bodies).toEqual([
+      { scope: 'global', key: 'antiad_rule_review_auto', value: '1' },
+    ]))
+  })
+
   it('只提供本地 OCR/NSFW，不再提供远程视觉模型配置', async () => {
     renderPage(<Settings />)
 

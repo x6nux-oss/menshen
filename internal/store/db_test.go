@@ -96,7 +96,7 @@ func TestMigrateOldDB(t *testing.T) {
 		{"group_members", "whitelisted"}, {"group_messages", "media_group"},
 		{"group_messages", "punished"},
 		{"bots", "is_main"}, {"upstreams", "kind"},
-		{"ad_rules", "last_ads_total"}, {"ad_rules", "last_kinds"},
+		{"ad_rules", "last_ads_total"}, {"ad_rules", "last_kinds"}, {"ad_rules", "ai_managed"},
 		{"join_mutes", "kind"}, {"group_members", "prewarm_checked_at"},
 		{"group_members", "profile_hash"}, {"group_members", "prewarm_next_at"},
 		{"group_members", "prewarm_watch"},
@@ -108,14 +108,17 @@ func TestMigrateOldDB(t *testing.T) {
 		}
 	}
 	// 老规则的新列默认值：0 / 空串。
-	var adsTotal int64
+	var adsTotal, managed int64
 	var kinds string
-	if err := s.Read.QueryRow(`SELECT last_ads_total,last_kinds FROM ad_rules
-		WHERE name='old'`).Scan(&adsTotal, &kinds); err != nil {
+	if err := s.Read.QueryRow(`SELECT last_ads_total,last_kinds,ai_managed FROM ad_rules
+		WHERE name='old'`).Scan(&adsTotal, &kinds, &managed); err != nil {
 		t.Fatalf("读老规则新列失败: %v", err)
 	}
 	if adsTotal != 0 || kinds != "" {
 		t.Errorf("老规则新列默认应为 0/空串，得到 %d/%q", adsTotal, kinds)
+	}
+	if managed != 0 {
+		t.Errorf("历史规则不应自动托管，得到 %d", managed)
 	}
 	// 老成员的资料指纹默认空串（= 还没查过），不能是 NULL 或别的形状。
 	var phash string

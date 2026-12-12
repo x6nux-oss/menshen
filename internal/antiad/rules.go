@@ -337,74 +337,115 @@ func TestRulePattern(sh *core.Shared, pattern string) (RuleTestResult, error) {
 func testRulePatternCtx(ctx context.Context, sh *core.Shared,
 	pattern string) (RuleTestResult, error) {
 
-	res := RuleTestResult{Pattern: pattern}
-	acc := newRuleKindAcc()
 	re, err := compileRuleLenient(pattern)
 	if err != nil {
-		return res, err
+		return RuleTestResult{Pattern: pattern}, err
 	}
+	return scanRulePattern(ctx, sh, re, nil)
+}
 
+func scanRulePattern(ctx context.Context, sh *core.Shared, re *regexp.Regexp,
+	onAdHit func(int64, string)) (RuleTestResult, error) {
+	scans := []ruleScan{{re: re, onAdHit: onAdHit}}
+	err := scanRulePatterns(ctx, sh, scans)
+	return scans[0].result, err
+}
+
+type ruleScan struct {
+	re      *regexp.Regexp
+	onAdHit func(int64, string)
+	result  RuleTestResult
+	matched map[string]int64
+}
+
+func scanRulePatterns(ctx context.Context, sh *core.Shared, scans []ruleScan) error {
+	if len(scans) == 0 {
+		return nil
+	}
+	for index := range scans {
+		scan := &scans[index]
+		if scan.re == nil {
+			return errRuleEmpty
+		}
+		scan.result = RuleTestResult{Pattern: scan.re.String()}
+		scan.matched = make(map[string]int64)
+	}
+	if ctx.Err() != nil {
+		return errRuleScanStopped
+	}
 	rows, err := sh.Store.Read.Query(`SELECT id,verdict,action,ad_kind,user_id,
 		chat_id,created_at,text FROM antiad_log
 		ORDER BY id DESC LIMIT ?`, ruleScanLimit)
 	if err != nil {
-		return res, err
+		return err
 	}
 	defer rows.Close()
 
+	var scanned int64
+	checkEvery := int64(max(1, ruleScanCtxCheckEvery/len(scans)))
+	acc := ruleKindAcc{totals: make(map[string]int64)}
 	for rows.Next() {
-		var (
-			s               RuleSample
-			text            string
-			verdict, action string
-		)
-		if err := rows.Scan(&s.ID, &verdict, &action, &s.Kind, &s.UserID,
-			&s.ChatID, &s.CreatedAt, &text); err != nil {
-			return res, err
+		var sample RuleSample
+		if err := rows.Scan(&sample.ID, &sample.Verdict, &sample.Action, &sample.Kind, &sample.UserID,
+			&sample.ChatID, &sample.CreatedAt, &sample.Text); err != nil {
+			return err
 		}
-		res.Scanned++
-		if res.Scanned%ruleScanCtxCheckEvery == 0 && ctx.Err() != nil {
-			return res, errRuleScanStopped
+		scanned++
+		if scanned%checkEvery == 0 && ctx.Err() != nil {
+			return errRuleScanStopped
 		}
-		// 已确认广告：计入覆盖率分母与类型分母（与 TP 口径逐条一致）。
-		if verdict == "ad" && action != "undone" {
-			acc.ad(s.Kind)
+		if sample.Verdict == "ad" && sample.Action != "undone" {
+			acc.ad(sample.Kind)
 		}
-		if !re.MatchString(text) {
-			continue
-		}
-		res.Matched++
-		s.Verdict, s.Action = verdict, action
-		s.Text = core.TruncateRunes(text, ruleSampleTextMax)
-
-		switch {
-		case action == "undone":
-			// 被撤销的处罚 = 当初判错了，是最重要的误封证据。
-			res.Undone++
-			res.FP++
-			addRuleSample(&res.FPSamples, s, ruleFPSamples)
-			addRuleSample(&res.UndoneSamples, s, ruleUndoneSamples)
-		case verdict == "ad":
-			res.TP++
-			acc.hit(s.Kind)
-			addRuleSample(&res.TPSamples, s, ruleTPSamples)
-		case verdict == "clean" || verdict == "none":
-			res.FP++
-			addRuleSample(&res.FPSamples, s, ruleFPSamples)
-		case verdict == "skipped" || verdict == "error":
-			// 没送检或判定失败，不构成误封证据，但要在结果里可见。
-			res.Neutral++
+		for index := range scans {
+			scan := &scans[index]
+			if scan.re.MatchString(sample.Text) {
+				scan.recordMatch(sample)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return res, err
+		return err
 	}
-	res.AdsTotal, res.Kinds = acc.result()
-	return res, nil
+	if ctx.Err() != nil {
+		return errRuleScanStopped
+	}
+	for index := range scans {
+		scan := &scans[index]
+		scan.result.Scanned = scanned
+		acc.matched = scan.matched
+		scan.result.AdsTotal, scan.result.Kinds = acc.result()
+	}
+	return nil
+}
+
+func (scan *ruleScan) recordMatch(sample RuleSample) {
+	res := &scan.result
+	res.Matched++
+	switch {
+	case sample.Action == "undone":
+		res.Undone++
+		res.FP++
+		addRuleSample(&res.FPSamples, sample, ruleFPSamples)
+		addRuleSample(&res.UndoneSamples, sample, ruleUndoneSamples)
+	case sample.Verdict == "ad":
+		res.TP++
+		scan.matched[sample.Kind]++
+		if scan.onAdHit != nil {
+			scan.onAdHit(sample.ID, sample.Text)
+		}
+		addRuleSample(&res.TPSamples, sample, ruleTPSamples)
+	case sample.Verdict == "clean" || sample.Verdict == "none":
+		res.FP++
+		addRuleSample(&res.FPSamples, sample, ruleFPSamples)
+	case sample.Verdict == "skipped" || sample.Verdict == "error":
+		res.Neutral++
+	}
 }
 
 func addRuleSample(dst *[]RuleSample, s RuleSample, max int) {
 	if len(*dst) < max {
+		s.Text = core.TruncateRunes(s.Text, ruleSampleTextMax)
 		*dst = append(*dst, s)
 	}
 }
