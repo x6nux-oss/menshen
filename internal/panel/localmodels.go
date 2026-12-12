@@ -2,8 +2,8 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -134,8 +134,9 @@ func configureLocalModel(sh *core.Shared, body map[string]any) error {
 		if hasModel || hasEnabled {
 			return core.Bad("threshold 不能与 model/enabled 同时提交")
 		}
-		threshold, ok := rawThreshold.(float64)
-		if !ok || threshold != math.Trunc(threshold) || threshold < 1 || threshold > 100 {
+		number, _ := rawThreshold.(json.Number)
+		threshold, err := number.Int64()
+		if err != nil || threshold < 1 || threshold > 100 {
 			return core.Bad("threshold 必须是 1-100 的整数")
 		}
 		return sh.PutSetting("antiad_nsfw_threshold", strconv.Itoa(int(threshold)))

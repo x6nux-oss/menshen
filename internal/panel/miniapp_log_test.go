@@ -423,11 +423,13 @@ func TestMiniGbanScopes(t *testing.T) {
 
 	// 主管理员的专属组与 888 的互不可见。
 	code, out = callAs(testutil.TestToken, init, testutil.TestBotID, "state", nil)
+	if code != http.StatusOK {
+		t.Fatalf("主管理员 state 应 200，得到 %d", code)
+	}
 	own = out["gban_own"].(map[string]any)
 	if len(own["bans"].([]any)) != 0 {
 		t.Errorf("主管理员的专属组不应看到 888 的条目：%v", own)
 	}
-	_ = reg
 }
 
 // TestMiniAppealsOpenFilterServerSide：未结筛选必须放在查询里。只筛已取回的

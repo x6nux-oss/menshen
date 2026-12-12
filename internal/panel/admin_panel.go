@@ -96,13 +96,6 @@ func adminAuth(sh *core.Shared, w http.ResponseWriter, r *http.Request) (int64, 
 		miniErr(w, http.StatusForbidden, "缺少网页版请求头")
 		return 0, false
 	}
-	// 与 Mini App 的 miniAuth 一样先确认目标 bot 存在：部分 op 直接读
-	// X-Bot-Id 做范围过滤，未知 id 会让它们按空范围静默返回。
-	botID, _ := strconv.ParseInt(r.Header.Get(miniBotIDHeader), 10, 64)
-	if sh.Cache.Snap().Bots[botID] == nil {
-		miniErr(w, http.StatusBadRequest, "未知的 bot")
-		return 0, false
-	}
 	c, err := r.Cookie(webSessionCookie)
 	if err != nil {
 		miniErr(w, http.StatusUnauthorized,
@@ -113,6 +106,11 @@ func adminAuth(sh *core.Shared, w http.ResponseWriter, r *http.Request) (int64, 
 	if !ok {
 		miniErr(w, http.StatusUnauthorized,
 			"网页版登录已过期，请在 Telegram 私聊里重新获取登录链接")
+		return 0, false
+	}
+	botID, err := strconv.ParseInt(r.Header.Get(miniBotIDHeader), 10, 64)
+	if err != nil || sh.Cache.Snap().Bots[botID] == nil {
+		miniErr(w, http.StatusBadRequest, "未知的 bot")
 		return 0, false
 	}
 	return uid, true

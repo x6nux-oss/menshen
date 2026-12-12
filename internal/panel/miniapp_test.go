@@ -766,7 +766,7 @@ func seedMiniLog(t *testing.T, b *core.Bot, uid int64, text, action string) int6
 // TestMiniAppBackfillAction：群组卡片上的补全历史入群时间要能手动触发
 // （绕过自动触发的 24 小时冷却），并把结果交给私聊通知。
 func TestMiniAppBackfillAction(t *testing.T) {
-	reg, b := testutil.NewTestRegistry(t, nil)
+	_, b := testutil.NewTestRegistry(t, nil)
 	sh := b.Shared
 	env := &miniTestEnv{t: t, h: MiniAppHandler(sh), now: time.Now().Unix()}
 	botID := b.BotID()
@@ -784,8 +784,7 @@ func TestMiniAppBackfillAction(t *testing.T) {
 		calls <- call{chat, username}
 		return nil, nil
 	})
-	defer antiad.SwapBackfillRunner(oldRunner)
-	_ = reg
+	t.Cleanup(func() { antiad.SwapBackfillRunner(oldRunner) })
 
 	w := miniDo(t, env.h, testutil.TestToken, env.adminInit(), botID, "chat",
 		map[string]any{"bot_id": botID, "chat_id": chatID, "action": "backfill"})
@@ -994,6 +993,17 @@ func TestMiniAppTodoCounts(t *testing.T) {
 	if got := num(todo, "disabled_bots"); got != 1 {
 		t.Errorf("次管可见的停用 bot 应为 1，得到 %d", got)
 	}
+	if err := sh.AddAdmin(889, "未分配 bot", 777); err != nil {
+		t.Fatal(err)
+	}
+	noBots := signInitData(t, testutil.TestToken, map[string]string{
+		"auth_date": strconv.FormatInt(env.now, 10), "user": `{"id":889}`})
+	todo = todoOf(testutil.TestToken, noBots, testutil.TestBotID)
+	for _, key := range []string{"open_appeals", "dryrun_chats", "disabled_bots"} {
+		if got := num(todo, key); got != 0 {
+			t.Errorf("无 bot 的次管 %s 应为 0，得到 %d", key, got)
+		}
+	}
 
 	// 申诉结案后未结计数减少。
 	if _, err := sh.Store.Write.Exec(
@@ -1069,6 +1079,12 @@ func TestMiniAppLogsTotal(t *testing.T) {
 	if got := total(call(map[string]any{"q": "微信"})); got != 26 {
 		t.Errorf("搜索「微信」的 total 应为 26，得到 %d", got)
 	}
+	for _, filter := range []map[string]any{{"user_id": 556}, {"chat_id": -101}} {
+		out := call(filter)
+		if total(out) != 0 || len(out["logs"].([]any)) != 0 {
+			t.Errorf("过滤条件 %v 不应命中记录", filter)
+		}
+	}
 	// 与分页无关：翻页后仍是同一批筛选下的总数。
 	p1 := call(map[string]any{"verdict": "deleted", "page": 1})
 	p2 := call(map[string]any{"verdict": "deleted", "page": 2})
@@ -1141,7 +1157,7 @@ func TestMiniAppChatBulkUpdate(t *testing.T) {
 	// 另一个 bot 的同 chat_id 不受影响。
 	w = miniDo(t, env.h, testutil.TestToken, init, testutil.TestBotID, "chat",
 		map[string]any{"action": "bulk_update", "bot_id": testutil.TestBotID,
-			"chat_ids": []int64{-100, -101, -999},
+			"chat_ids": []int64{-100, -101, -999, -100},
 			"fields":   map[string]any{"dryrun": true}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("批量更新应 200，得到 %d：%s", w.Code, w.Body.String())
@@ -1213,6 +1229,74 @@ func TestMiniAppChatBulkUpdate(t *testing.T) {
 	}
 	if c := conf(43, -100); !c.GroupAlert {
 		t.Errorf("group_alert 应落库，得到 %+v", c)
+	}
+}
+
+func TestMiniChatRejectsInvalidChanges(t *testing.T) {
+	env := newMiniEnv(t)
+	const botID = testutil.TestBotID
+	if err := env.sh.AddChat(botID, -100, "演练群", ""); err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{-100}
+	patch := map[string]any{"dryrun": false}
+	for _, tc := range []struct{ ids, fields any }{
+		{-100, patch}, {[]any{-100, "-101"}, patch}, {[]any{-100.5}, patch},
+		{[]any{-100, 1e30}, patch}, {[]any{-100, 0}, patch},
+		{ids, nil}, {ids, true}, {ids, map[string]any{}}, {ids, map[string]any{"title": "越界"}},
+		{ids, map[string]any{"dryrun": "true"}}, {ids, map[string]any{"enabled": nil}},
+		{ids, map[string]any{"punish": 0.5}}, {ids, map[string]any{"punish": "bad"}},
+	} {
+		resp := miniDo(t, env.h, testutil.TestToken, env.adminInit(), botID, "chat", map[string]any{
+			"action": "bulk_update", "bot_id": botID, "chat_ids": tc.ids, "fields": tc.fields,
+		})
+		if resp.Code != http.StatusBadRequest {
+			t.Errorf("无效批量更新 %+v 应返回 400，得到 %d", tc, resp.Code)
+		}
+	}
+	if conf, _ := env.sh.Cache.Snap().ChatConf(botID, -100); !conf.Dryrun || !conf.Enabled || conf.Punish != -1 {
+		t.Errorf("错误请求改变了群配置：%+v", conf)
+	}
+	for _, body := range []map[string]any{
+		{"action": "update", "bot_id": botID, "chat_id": -101, "punish": 2},
+		{"action": "add", "bot_id": botID, "chat_id": -101.5},
+		{"action": "add", "bot_id": botID, "chat_id": -101, "dryrun": nil},
+		{"action": "add", "chat_id": -101},
+	} {
+		resp := miniDo(t, env.h, testutil.TestToken, env.adminInit(), botID, "chat", body)
+		if resp.Code != http.StatusBadRequest {
+			t.Errorf("无效更新 %v 应返回 400，得到 %d", body, resp.Code)
+		}
+	}
+	if _, ok := env.sh.Cache.Snap().ChatConf(botID, -101); ok {
+		t.Error("校验失败不应创建群")
+	}
+}
+
+func TestMiniInvalidScopeDoesNotBecomeGlobal(t *testing.T) {
+	env := newMiniEnv(t)
+	for _, change := range []map[string]any{
+		{"bot_id": "bad"}, {"chat_id": json.Number("-100.0")}, {"chat_id": nil},
+		{"hours": json.Number("24.0")}, {"hours": -1}, {"hours": 3000000},
+	} {
+		change["action"], change["user_id"] = "add", 555
+		resp := miniDo(t, env.h, testutil.TestToken, env.adminInit(), testutil.TestBotID, "whitelist", change)
+		if resp.Code != http.StatusBadRequest {
+			t.Errorf("无效白名单 %v 应返回 400，得到 %d", change, resp.Code)
+		}
+	}
+	if len(env.sh.Cache.Snap().Whitelist) != 0 {
+		t.Fatal("无效范围或时长不应写入白名单")
+	}
+	resp := miniDo(t, env.h, testutil.TestToken, env.adminInit(), testutil.TestBotID, "set",
+		map[string]any{"bot_id": 42.5, "key": "antiad_enabled", "value": "0"})
+	if resp.Code != http.StatusBadRequest {
+		t.Errorf("无效 bot_id 不应写全局设置：%d", resp.Code)
+	}
+	resp = miniDo(t, env.h, testutil.TestToken, env.adminInit(), testutil.TestBotID, "whitelist",
+		map[string]any{"action": "add", "bot_id": "0", "user_id": "555", "hours": 0})
+	if resp.Code != http.StatusOK || !env.sh.Cache.Snap().Whitelisted(42, -100, 555, env.now+366*86400) {
+		t.Fatal("显式指定全局永久白名单应成功")
 	}
 }
 

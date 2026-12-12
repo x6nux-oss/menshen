@@ -54,6 +54,27 @@ func TestChatOps(t *testing.T) {
 	}
 }
 
+func TestUpdateChatsAtomic(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	ids := []int64{-101, -100}
+	for _, id := range ids {
+		if err := bot.AddChat(bot.BotID(), id, "演练群", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := bot.Store.Write.Exec(`CREATE TRIGGER reject_update BEFORE UPDATE ON bot_chats
+		WHEN OLD.chat_id = -100 BEGIN SELECT RAISE(ABORT, '写入失败'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bot.UpdateChats(bot.BotID(), ids, core.ChatPatch{Dryrun: ptr(false)}); err == nil {
+		t.Fatal("应返回写入错误")
+	}
+	var changed int
+	if err := bot.Store.Read.QueryRow(`SELECT COUNT(*) FROM bot_chats WHERE dryrun=0`).Scan(&changed); err != nil || changed != 0 {
+		t.Fatalf("批量更新失败后不应有群退出演练：%d, %v", changed, err)
+	}
+}
+
 // TestAddChatRejectsMainBot：主 bot 不入群，任何入口都不能给它加生效群。
 func TestAddChatRejectsMainBot(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)

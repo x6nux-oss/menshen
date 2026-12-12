@@ -22,23 +22,6 @@ func appendReason(old, add string) string {
 	return old + " | " + add
 }
 
-// adTodayStats 汇总当日送检数、命中数、误判数与开销。
-// 开销必须可见：全量送检的成本是该功能的主要风险。
-func adTodayStats(b *core.Bot) (checked, hits, fps, cost int64) {
-	since := time.Now().Unix() - 86400
-	err := b.Store.Read.QueryRow(`SELECT
-		COALESCE(SUM(CASE WHEN verdict!='skipped' THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN verdict='ad' THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN action='undone' THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(quota_cost),0)
-		FROM antiad_log WHERE created_at >= ?`, since).
-		Scan(&checked, &hits, &fps, &cost)
-	if err != nil {
-		slog.Error("反广告：统计失败", "err", err)
-	}
-	return
-}
-
 // chatHealthTTL 是群权限自检结果的缓存时长。
 //
 // 这一步要发 getChatMember，而它跑在 bot 的串行更新路径上（面板回调与群

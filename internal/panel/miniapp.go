@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -313,13 +314,25 @@ func miniAPI(sh *core.Shared, w http.ResponseWriter, r *http.Request, op string)
 func miniDispatch(sh *core.Shared, w http.ResponseWriter, r *http.Request, uid int64, username, op string) {
 	var body map[string]any
 	if r.ContentLength != 0 {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+		decoder.UseNumber()
+		if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
 			miniErr(w, http.StatusBadRequest, "请求体无法解析")
 			return
 		}
 	}
 	if body == nil {
 		body = map[string]any{}
+	}
+	for _, key := range []string{"bot_id", "chat_id", "user_id", "owner_id", "id", "record_id", "page", "hours", "weight"} {
+		if raw, exists := body[key]; exists {
+			value, err := parseMiniInt(raw)
+			if err != nil {
+				miniErr(w, http.StatusBadRequest, key+" 必须是整数")
+				return
+			}
+			body[key] = value
+		}
 	}
 
 	switch op {
@@ -374,18 +387,17 @@ func miniDispatch(sh *core.Shared, w http.ResponseWriter, r *http.Request, uid i
 	}
 }
 
-func miniInt(body map[string]any, key string) int64 {
-	switch v := body[key].(type) {
-	case float64:
-		return int64(v)
-	case string:
-		n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		return n
-	case json.Number:
-		n, _ := v.Int64()
-		return n
+func parseMiniInt(raw any) (int64, error) {
+	if text, ok := raw.(string); ok {
+		return strconv.ParseInt(strings.TrimSpace(text), 10, 64)
 	}
-	return 0
+	number, _ := raw.(json.Number)
+	return number.Int64()
+}
+
+func miniInt(body map[string]any, key string) int64 {
+	value, _ := body[key].(int64)
+	return value
 }
 
 func miniStr(body map[string]any, key string) string {
@@ -781,30 +793,24 @@ func miniChat(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 	botID := miniInt(body, "bot_id")
 	chatID := miniInt(body, "chat_id")
 	action := miniStr(body, "action")
-	if action == "bulk_update" {
-		// 批量更新一次只碰一个 bot 的群：bot_id 必填且先于权限检查校验，
-		// 否则主管理员缺 bot_id 时会被当成 0 号 bot 一路放行到 `未知操作`。
-		if botID == 0 {
-			miniErr(w, http.StatusBadRequest, "缺少 bot_id")
-			return
-		}
-		if !sh.CanManageBot(uid, botID) {
-			miniErr(w, http.StatusForbidden, "无权管理该 bot")
-			return
-		}
-		miniChatBulk(sh, w, botID, body)
+	if botID == 0 || sh.Cache.Snap().Bots[botID] == nil {
+		miniErr(w, http.StatusBadRequest, "bot_id 无效")
 		return
 	}
 	if !sh.CanManageBot(uid, botID) {
 		miniErr(w, http.StatusForbidden, "无权管理该 bot")
 		return
 	}
+	if action == "bulk_update" {
+		miniChatBulk(sh, w, botID, body)
+		return
+	}
+	if chatID == 0 {
+		miniErr(w, http.StatusBadRequest, "chat_id 无效")
+		return
+	}
 	if action == "backfill" {
 		// 手动补全历史成员入群时间：与自动触发同一条路径，但绕过 24 小时冷却。
-		if chatID == 0 {
-			miniErr(w, http.StatusBadRequest, "chat_id 无效")
-			return
-		}
 		inst, live := lookupBot(sh, botID)
 		if !live {
 			miniErr(w, http.StatusBadRequest, "该 bot 未在运行，无法补全")
@@ -826,6 +832,19 @@ func miniChat(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 	}
 	switch action {
 	case "add", "update":
+		patch, err := miniChatPatch(body)
+		if err != nil {
+			miniErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if raw, exists := body["title"]; exists {
+			title, ok := raw.(string)
+			if !ok {
+				miniErr(w, http.StatusBadRequest, "title 必须是字符串")
+				return
+			}
+			patch.Title = &title
+		}
 		if _, ok := sh.Cache.Snap().ChatConf(botID, chatID); !ok {
 			title, username := chatMeta(sh, botID, chatID)
 			if err := sh.AddChat(botID, chatID, title, username); err != nil {
@@ -834,7 +853,7 @@ func miniChat(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 			}
 		}
 		// 其余字段按请求里出现的项更新；字段规则与批量更新共用一处。
-		if _, err := sh.UpdateChats(botID, []int64{chatID}, miniChatPatch(body)); err != nil {
+		if _, err := sh.UpdateChats(botID, []int64{chatID}, patch); err != nil {
 			miniFail(w, err, "保存失败")
 			return
 		}
@@ -851,31 +870,37 @@ func miniChat(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 }
 
 // miniChatPatch 收集 fields 里出现的群配置字段；没出现的键一律不动
-// （enabled:false 是合法值，不能用零值当哨兵）。取值校验在 UpdateChats。
-func miniChatPatch(fields map[string]any) core.ChatPatch {
-	flag := func(k string) *bool {
-		v, ok := fields[k]
-		if !ok {
-			return nil
+// （enabled:false 是合法值，不能用零值当哨兵）。
+func miniChatPatch(fields map[string]any) (core.ChatPatch, error) {
+	var patch core.ChatPatch
+	for _, flag := range []struct {
+		key string
+		dst **bool
+	}{{"enabled", &patch.Enabled}, {"dryrun", &patch.Dryrun}, {"group_alert", &patch.GroupAlert}} {
+		raw, exists := fields[flag.key]
+		if !exists {
+			continue
 		}
-		on := false
-		switch t := v.(type) {
+		switch value := raw.(type) {
 		case bool:
-			on = t
-		case float64:
-			on = t != 0
+			*flag.dst = &value
+		case json.Number:
+			if value == "0" || value == "1" {
+				*flag.dst = ptr(value == "1")
+			}
 		}
-		return &on
+		if *flag.dst == nil {
+			return patch, fmt.Errorf("%s 必须是布尔值或 0/1", flag.key)
+		}
 	}
-	p := core.ChatPatch{Enabled: flag("enabled"), Dryrun: flag("dryrun"),
-		GroupAlert: flag("group_alert")}
-	if v, ok := fields["title"]; ok {
-		p.Title = ptr(fmt.Sprint(v))
+	if raw, exists := fields["punish"]; exists {
+		punish, err := parseMiniInt(raw)
+		if err != nil {
+			return patch, fmt.Errorf("punish 必须是整数")
+		}
+		patch.Punish = &punish
 	}
-	if v, ok := fields["punish"]; ok {
-		p.Punish = ptr(miniInt(map[string]any{"v": v}, "v"))
-	}
-	return p
+	return patch, patch.Validate()
 }
 
 // miniChatBulk 批量更新一个 bot 名下的群配置（chat op 的 bulk_update）。
@@ -887,20 +912,21 @@ func miniChatBulk(sh *core.Shared, w http.ResponseWriter, botID int64, body map[
 		miniErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	fields := map[string]any{}
-	if raw, ok := body["fields"]; ok {
-		m, isMap := raw.(map[string]any)
-		if !isMap {
-			miniErr(w, http.StatusBadRequest, "fields 必须是对象")
-			return
-		}
-		for _, f := range []string{"enabled", "dryrun", "group_alert", "punish"} {
-			if v, exists := m[f]; exists {
-				fields[f] = v
-			}
-		}
+	fields, ok := body["fields"].(map[string]any)
+	if !ok {
+		miniErr(w, http.StatusBadRequest, "fields 必须是对象")
+		return
 	}
-	updated, err := sh.UpdateChats(botID, ids, miniChatPatch(fields))
+	patch, err := miniChatPatch(fields)
+	if err != nil {
+		miniErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if patch == (core.ChatPatch{}) {
+		miniErr(w, http.StatusBadRequest, "fields 缺少可批量更新的字段")
+		return
+	}
+	updated, err := sh.UpdateChats(botID, ids, patch)
 	if err != nil {
 		miniFail(w, err, "保存失败")
 		return
@@ -909,8 +935,7 @@ func miniChatBulk(sh *core.Shared, w http.ResponseWriter, botID int64, body map[
 		"note": fmt.Sprintf("已更新 %d 个群", updated)})
 }
 
-// miniChatIDList 解析 bulk_update 的 chat_ids：必须是非空数组、最多 100 个；
-// 元素容错 JSON 解码后的 float64 与直接构造的 int64（以及 json.Number）。
+// miniChatIDList 解析 bulk_update 的 chat_ids：必须是非空数组、最多 100 个。
 func miniChatIDList(body map[string]any) ([]int64, error) {
 	raw, ok := body["chat_ids"]
 	if !ok {
@@ -927,23 +952,13 @@ func miniChatIDList(body map[string]any) ([]int64, error) {
 		return nil, fmt.Errorf("一次最多更新 100 个群")
 	}
 	out := make([]int64, 0, len(arr))
-	for _, e := range arr {
-		switch n := e.(type) {
-		case float64:
-			out = append(out, int64(n))
-		case int64:
-			out = append(out, n)
-		case int:
-			out = append(out, int64(n))
-		case json.Number:
-			i, err := n.Int64()
-			if err != nil {
-				return nil, fmt.Errorf("chat_ids 里有非数字项")
-			}
-			out = append(out, i)
-		default:
-			return nil, fmt.Errorf("chat_ids 里有非数字项")
+	for _, raw := range arr {
+		number, _ := raw.(json.Number)
+		id, err := number.Int64()
+		if err != nil || id == 0 {
+			return nil, fmt.Errorf("chat_ids 必须是非零整数数组")
 		}
+		out = append(out, id)
 	}
 	return out, nil
 }
@@ -1241,10 +1256,11 @@ func miniWhitelist(sh *core.Shared, w http.ResponseWriter, uid int64, body map[s
 			return
 		}
 		hours := miniInt(body, "hours")
-		var ttl time.Duration
-		if hours > 0 {
-			ttl = time.Duration(hours) * time.Hour
+		if hours < 0 || hours > math.MaxInt64/int64(time.Hour) {
+			miniErr(w, http.StatusBadRequest, "hours 超出有效范围")
+			return
 		}
+		ttl := time.Duration(hours) * time.Hour
 		if err := antiad.AddWhitelist(sh, botID, chatID, target, ttl, "adw", uid); err != nil {
 			miniErr(w, http.StatusInternalServerError, "写入失败")
 			return
@@ -1899,10 +1915,8 @@ func miniPrice(body map[string]any, key string) (float64, error) {
 	}
 	var f float64
 	switch t := v.(type) {
-	case float64:
-		f = t
-	case string:
-		if s := strings.TrimSpace(t); s != "" {
+	case string, json.Number:
+		if s := strings.TrimSpace(fmt.Sprint(t)); s != "" {
 			var err error
 			f, err = strconv.ParseFloat(s, 64)
 			if err != nil {

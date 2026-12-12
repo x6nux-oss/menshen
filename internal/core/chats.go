@@ -1,7 +1,6 @@
 package core
 
 import (
-	"slices"
 	"strings"
 	"time"
 )
@@ -51,9 +50,19 @@ type ChatPatch struct {
 	Title                       *string
 }
 
+func (patch ChatPatch) Validate() error {
+	if patch.Punish != nil && (*patch.Punish < -1 || *patch.Punish > 1) {
+		return Bad("punish 只能是 -1（跟随）、0（禁言）、1（封禁）")
+	}
+	return nil
+}
+
 // UpdateChats 把同一份补丁应用到 bot 名下的若干群，返回实际命中的群数。
 // 不在名下的 chat_id 自然跳过（WHERE bot_id=?），重复的只算一次。
 func (sh *Shared) UpdateChats(botID int64, chatIDs []int64, p ChatPatch) (int64, error) {
+	if err := p.Validate(); err != nil {
+		return 0, err
+	}
 	var cols []string
 	var args []any
 	for _, f := range []struct {
@@ -66,9 +75,6 @@ func (sh *Shared) UpdateChats(botID int64, chatIDs []int64, p ChatPatch) (int64,
 		}
 	}
 	if p.Punish != nil {
-		if *p.Punish < -1 || *p.Punish > 1 {
-			return 0, Bad("punish 只能是 -1（跟随）、0（禁言）、1（封禁）")
-		}
 		cols = append(cols, "punish=?")
 		args = append(args, *p.Punish)
 	}
@@ -76,23 +82,23 @@ func (sh *Shared) UpdateChats(botID int64, chatIDs []int64, p ChatPatch) (int64,
 		cols = append(cols, "title=?")
 		args = append(args, *p.Title)
 	}
-	if len(cols) == 0 {
+	if len(cols) == 0 || len(chatIDs) == 0 {
 		return 0, nil
 	}
 	// cols 只来自上面的字面量，不存在注入面。
-	q := `UPDATE bot_chats SET ` + strings.Join(cols, ",") + ` WHERE bot_id=? AND chat_id=?`
-	ids := slices.Clone(chatIDs)
-	slices.Sort(ids)
-	var n int64
-	for _, id := range slices.Compact(ids) {
-		res, err := sh.Store.Write.Exec(q, append(args, botID, id)...)
-		if err != nil {
-			return n, err
-		}
-		k, _ := res.RowsAffected()
-		n += k
+	query := `UPDATE bot_chats SET ` + strings.Join(cols, ",") + ` WHERE bot_id=? AND chat_id IN (?` + strings.Repeat(",?", len(chatIDs)-1) + `)`
+	args = append(args, botID)
+	for _, id := range chatIDs {
+		args = append(args, id)
 	}
-	return n, sh.Cache.Reload()
+	result, err := sh.Store.Write.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	if err := sh.Cache.Reload(); err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func boolInt(v bool) int64 {

@@ -83,6 +83,21 @@ func TestAdminPanelLoginAndCookieAuth(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "登录已过期") {
 		t.Errorf("401 文案应指路重新获取链接：%s", w.Body.String())
 	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		want   int
+	}{{nil, http.StatusUnauthorized}, {&bad, http.StatusUnauthorized}, {sess, http.StatusBadRequest}} {
+		req := httptest.NewRequest(http.MethodPost, "/admin/api/state", nil)
+		req.Header.Set(webAuthHeader, "1")
+		if tc.cookie != nil {
+			req.AddCookie(tc.cookie)
+		}
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.want {
+			t.Errorf("缺 bot 参数时应先校验会话，期望 %d，得到 %d", tc.want, resp.Code)
+		}
+	}
 
 	// 会话 cookie 打不到 Mini App API：面板与 Mini App 鉴权相互独立。
 	req := httptest.NewRequest(http.MethodPost, "/miniapp/api/state", strings.NewReader("{}"))
