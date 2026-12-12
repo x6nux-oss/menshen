@@ -59,6 +59,8 @@ export function Button({ className, variant, size, asChild, children, ...props }
     return (
       <BaseButton
         render={children}
+        nativeButton={children.type !== 'a'}
+        role={children.type === 'a' ? 'link' : undefined}
         // Base UI 把 className 合并到被 render 的元素上（merge-props 语义）
         className={classes}
         {...props}

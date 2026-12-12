@@ -117,18 +117,26 @@ export function RulesView() {
       <CardBlock
         title="规则发现"
         actions={
-          a?.running ? (
-            <Button size="sm" variant="outline" className="text-destructive" disabled={mut.isPending} onClick={() => run(mut.mutateAsync({ action: 'agent_stop' }), '已停止')}>
+          agent.isError ? (
+            <Button size="sm" variant="outline" onClick={() => void agent.refetch()}>重试</Button>
+          ) : a?.running ? (
+            <Button size="sm" variant="outline" className="text-destructive" disabled={mut.isPending} onClick={() => run(mut.mutateAsync({ action: 'agent_stop' }), '已请求停止')}>
               停止
             </Button>
           ) : (
-            <Button size="sm" disabled={mut.isPending} onClick={() => run(mut.mutateAsync({ action: 'agent_start' }), '已启动')}>
+            <Button
+              size="sm"
+              disabled={mut.isPending || agent.isFetching}
+              onClick={() => run(mut.mutateAsync({ action: 'agent_start' }, {
+                onSuccess: () => void agent.refetch(),
+              }), '已启动')}
+            >
               开始发现
             </Button>
           )
         }
       >
-        {a?.running ? (
+        {agent.isPending ? '正在读取状态…' : agent.isError ? '状态读取失败' : a?.running ? (
           <span className="text-[13.5px]">
             运行中（已 {a.steps_count} 步）
             {a.target_log_id > 0 ? ` · 针对记录 #${a.target_log_id}` : ' · 全库模式'}
@@ -299,7 +307,8 @@ function TestPatternDialog({ open, onClose }: { open: boolean; onClose: () => vo
               测试
             </Button>
           </div>
-          {mut.data && <TestSummary test={mut.data.test} />}
+          {mut.variables?.pattern === pattern.trim() && mut.error && <p role="alert">{mut.error.message}</p>}
+          {mut.data && mut.variables.pattern === pattern.trim() && <TestSummary test={mut.data.test} />}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>关闭</Button>
@@ -349,7 +358,7 @@ export function RuleDetailView({ id }: { id: number }) {
   const run = useRunFeedback()
   const main = state.data?.me.main ?? false
   const rules = useRules(main)
-  const mut = useRulesMutation<{ test: RuleTest }>()
+  const mut = useRulesMutation<{ test?: RuleTest }>()
 
   if (!main) {
     return (
@@ -424,7 +433,7 @@ export function RuleDetailView({ id }: { id: number }) {
             重新跑全库测试
           </Button>
         </div>
-        {mut.data && (
+        {mut.data?.test && mut.variables.id === id && (
           <div className="mt-4">
             <TestSummary test={mut.data.test} />
           </div>

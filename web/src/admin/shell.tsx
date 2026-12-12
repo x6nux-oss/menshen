@@ -100,7 +100,9 @@ export function AdminShell() {
   if (state.isPending) return <ShellSkeleton />
   if (state.isError) {
     const status = state.error instanceof ApiError ? state.error.status : 0
-    if (status === 401) return <LoginRequired onRetry={() => void state.refetch()} />
+    if (status === 400 || status === 401) {
+      return <LoginRequired status={status} onRetry={() => void state.refetch()} />
+    }
     return (
       <div className="mx-auto max-w-[720px] p-8">
         <ErrorState status={status} onRetry={() => void state.refetch()} />
@@ -306,18 +308,19 @@ export function MainOnly() {
   )
 }
 
-/** LoginRequired 会话缺失/过期时的指引：回 Telegram 重新拿链接。 */
-function LoginRequired({ onRetry }: { onRetry: () => void }) {
+function LoginRequired({ status, onRetry }: { status: 400 | 401; onRetry: () => void }) {
   return (
     <div className="mx-auto mt-24 max-w-[520px] rounded-lg border border-border bg-card p-6">
-      <h2 className="mb-2 text-lg font-bold">需要登录</h2>
+      <h2 className="mb-2 text-lg font-bold">{status === 400 ? '机器人参数缺失或无效' : '需要登录'}</h2>
       <p className="text-sm leading-relaxed">
         请在 Telegram 里打开与 bot 的私聊，点击菜单里的「🖥 网页版（浏览器打开）」获取登录链接；
         链接 10 分钟内有效，打开即登录。
       </p>
-      <Button onClick={onRetry} className="mt-4">
-        已重新获取，重试
-      </Button>
+      {status === 401 && (
+        <Button onClick={onRetry} className="mt-4">
+          已重新获取，重试
+        </Button>
+      )}
     </div>
   )
 }

@@ -2,7 +2,7 @@
 //
 // 两处与 brief 的差异（以旧实现为准）：`useToast()` 直接返回函数（不是 { show }
 // 对象）；`Skeletons` 默认 3 行（不是 1 行）。
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -17,9 +17,9 @@ import {
 describe('ToastProvider / useToast', () => {
   // 旧实现与 10+ 个调用点都用 `const toast = useToast(); toast('…')` 的形式，
   // 所以这里断言它返回可直接调用的函数（回归保护：别改成 { show } 对象）。
-  function Probe() {
+  function Probe({ message = '已保存' }: { message?: string }) {
     const toast = useToast()
-    return <button onClick={() => toast('已保存')}>触发</button>
+    return <button onClick={() => toast(message)}>触发</button>
   }
 
   it('useToast 返回可直接调用的函数（不是 { show } 对象）', async () => {
@@ -35,14 +35,28 @@ describe('ToastProvider / useToast', () => {
     expect(await screen.findByText('已保存')).toBeInTheDocument()
   })
 
-  it('调用后消息出现在文档里', async () => {
-    render(
-      <ToastProvider>
-        <Probe />
-      </ToastProvider>,
-    )
-    await userEvent.click(screen.getByRole('button', { name: '触发' }))
-    expect(await screen.findByText('已保存')).toBeInTheDocument()
+  it('连续调用只显示最新消息，卸载后不再有延迟移除任务', async () => {
+    vi.useFakeTimers()
+    try {
+      const view = render(
+        <ToastProvider>
+          <Probe />
+          <Probe message="已删除" />
+        </ToastProvider>,
+      )
+      const [save, remove] = screen.getAllByRole('button', { name: '触发' })
+      fireEvent.click(save)
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      expect(screen.getByText('已保存')).toBeInTheDocument()
+      fireEvent.click(remove)
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      expect(screen.getByText('已删除')).toBeInTheDocument()
+      expect(screen.queryByText('已保存')).not.toBeInTheDocument()
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

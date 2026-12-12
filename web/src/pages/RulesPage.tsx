@@ -7,7 +7,7 @@
 //   开关（乐观更新；强制受服务端防误封门约束：未测试或 fp/undone>0 时禁用）、
 //   删除确认（写明规则名与后果）。
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { errorStatus } from '../api/client'
 import { miniQueryKeys, useMiniState, useRuleAgent, useRules } from '../api/hooks'
 import { useOptimisticRulesMutation, useRulesMutation } from '../api/mutations'
@@ -181,7 +181,6 @@ function AgentCard() {
   const agentQuery = useRuleAgent(true)
   const startMut = useRulesMutation<RuleAgentStartResp>()
   const stopMut = useRulesMutation<{ ok: boolean; stopped: boolean }>()
-  const wasRunning = useRef(false)
 
   const agent = agentQuery.data?.agent
   const running = agent?.running ?? false
@@ -193,14 +192,6 @@ function AgentCard() {
   const ended =
     agent !== undefined &&
     (agent.error !== '' || agent.result !== '' || agent.created_rule_id > 0)
-
-  // 运行 → 结束的跳变：Agent 可能刚写入了新规则，刷新规则列表。
-  useEffect(() => {
-    if (wasRunning.current && !running) {
-      void queryClient.invalidateQueries({ queryKey: miniQueryKeys.rules })
-    }
-    wasRunning.current = running
-  }, [running, queryClient])
 
   function start() {
     startMut.mutate(
@@ -281,10 +272,11 @@ function AgentCard() {
 
       {!running && ended && agent !== undefined && (
         <div className="border-t border-border px-4 py-3">
-          {agent.error !== '' ? (
+          {agent.error !== '' && (
             <p className="text-[13px] leading-relaxed text-destructive">失败：{agent.error}</p>
-          ) : (
-            agent.result !== '' && <p className="text-[13px] leading-relaxed">{agent.result}</p>
+          )}
+          {agent.result !== '' && agent.result !== agent.error && (
+            <p className="text-[13px] leading-relaxed wrap-anywhere">{agent.result}</p>
           )}
           {(agent.created_rule_ids ?? []).length > 0 && (
             <p className="mt-1 text-[13px] text-muted-foreground">

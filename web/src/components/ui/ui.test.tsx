@@ -80,6 +80,8 @@ describe('Button', () => {
     )
     const el = screen.getByTestId('l')
     expect(el.tagName).toBe('A')
+    expect(el).toHaveRole('link')
+    expect(el).not.toHaveAttribute('type')
     // 样式必须真的落在子元素上，否则 asChild 等于没生效
     expect(el.className).toContain('inline-flex')
   })

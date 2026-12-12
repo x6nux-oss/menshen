@@ -63,7 +63,7 @@ export function UpstreamDetailView({ id }: { id: number }) {
           >
             测试
           </Button>
-          {mut.data &&
+          {mut.variables?.action === 'test' && mut.variables.id === id && mut.data &&
             (mut.data.ok ? (
               <span className="text-[13px] text-[#067A3E] dark:text-[#4ADE80]">
                 连通正常{mut.data.latency_ms !== undefined ? ` · ${mut.data.latency_ms} ms` : ''}

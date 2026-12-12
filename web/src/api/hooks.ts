@@ -9,7 +9,9 @@ import {
   keepPreviousData,
   useInfiniteQuery,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { api } from "./client";
 import type {
   AILogDetail,
@@ -192,7 +194,9 @@ export function useRules(enabled = true) {
  * 只对主管理员开放，同样由调用方按 me.main 门控 enabled。
  */
 export function useRuleAgent(enabled = true) {
-  return useQuery({
+  const queryClient = useQueryClient();
+  const wasRunning = useRef(false);
+  const query = useQuery({
     queryKey: miniQueryKeys.rulesAgent,
     queryFn: ({ signal }) =>
       api<RuleAgentStatusResp>("rules", { action: "agent_status" }, signal),
@@ -200,6 +204,14 @@ export function useRuleAgent(enabled = true) {
     refetchInterval: (query) =>
       query.state.data?.agent.running ? RULE_AGENT_POLL_MS : false,
   });
+  const running = query.data?.agent.running ?? false;
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: miniQueryKeys.rules });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
+  return query;
 }
 
 // ---- 无限列表（记录/申诉/用户页）----

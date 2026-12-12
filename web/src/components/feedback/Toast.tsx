@@ -5,9 +5,10 @@
 // sonner 自带样式表（17.6KB），必须显式 import：不引入的话 toast 渲染出来没有
 // 任何样式，而构建成功、无告警（与 token.css 未进产物是同一类静默失效）。
 import 'sonner/dist/styles.css'
-import { createContext, useCallback, useContext, useMemo } from 'react'
+import { createContext, useCallback, useContext, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Toaster, toast as sonnerToast } from 'sonner'
+import type { ToastT } from 'sonner'
 
 /** show(message) —— 与旧实现一致，直接可调用。 */
 type ShowToast = (message: string) => void
@@ -19,17 +20,20 @@ export interface ToastProviderProps {
 }
 
 export function ToastProvider({ children }: ToastProviderProps) {
-  // 每次 show 先关掉上一条：旧实现是「单例替换」语义（连续 show 只显示最新一条），
-  // sonner 默认会堆叠，这里保持行为一致。
+  const activeId = useRef<ToastT['id'] | undefined>(undefined)
   const show = useCallback<ShowToast>((message) => {
-    sonnerToast.dismiss()
-    sonnerToast(message)
+    const clear = ({ id }: ToastT) => {
+      if (activeId.current === id) activeId.current = undefined
+    }
+    activeId.current = sonnerToast(message, {
+      id: activeId.current,
+      onAutoClose: clear,
+      onDismiss: clear,
+    })
   }, [])
 
-  const value = useMemo(() => show, [show])
-
   return (
-    <ToastContext.Provider value={value}>
+    <ToastContext.Provider value={show}>
       {children}
       <Toaster
         position="bottom-center"

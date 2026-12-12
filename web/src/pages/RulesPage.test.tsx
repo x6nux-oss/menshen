@@ -267,6 +267,19 @@ describe('RulesPage · Agent', () => {
     renderPage(<RulesPage />)
     expect(await screen.findByText(/本轮创建规则：#1、#2/)).toBeInTheDocument()
   })
+
+  it('Agent 失败时同时显示错误类别和上游返回的具体原因', async () => {
+    const agent = {
+      ...mockRuleAgent,
+      error: '规则发现运行失败',
+      result: '运行失败：上游 429 负载已饱和',
+    }
+    captureRules((body) => HttpResponse.json(body.action === 'list' ? { rules: [] } : { agent }))
+    renderPage(<RulesPage />)
+
+    expect(await screen.findByText(`失败：${agent.error}`)).toBeInTheDocument()
+    expect(screen.getByText(agent.result)).toBeInTheDocument()
+  })
 })
 
 describe('RulesPage · 列表与新增', () => {

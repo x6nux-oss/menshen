@@ -13,7 +13,7 @@ describe('FormDrawer', () => {
         <input aria-label="chat_id" />
       </FormDrawer>,
     )
-    expect(screen.getByText('添加群')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '添加群' })).toHaveAttribute('aria-modal', 'true')
     expect(screen.getByLabelText('chat_id')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '提交' }))
