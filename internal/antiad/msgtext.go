@@ -231,6 +231,9 @@ func blockLines(b tg.RichBlock, depth string) []string {
 		return nil
 	}
 	var out []string
+	for _, sub := range b.Blocks {
+		out = append(out, blockLines(sub, depth+".")...)
+	}
 
 	text := func(name string, nodes ...*tg.RichText) {
 		f := make([]string, 0, len(nodes))
@@ -279,31 +282,18 @@ func blockLines(b tg.RichBlock, depth string) []string {
 		// 分隔线与锚点没有内容，只是个位置标记。
 	case "photo", "animation", "audio", "document", "video", "voice_note":
 		out = append(out, mediaBlockLine(b))
-		if b.Caption != nil {
-			text("caption", b.Caption.Text, b.Caption.Credit)
-		}
 	case "map":
 		if b.Location != nil {
 			out = append(out, tag("map", fmt.Sprintf("%.4f,%.4f",
 				b.Location.Latitude, b.Location.Longitude)))
 		}
 	default:
-		// 容器类块（collage / slideshow / details / 引用块的子块）与
-		// 还没见过的新块类型：先展开子块，再把类型名留痕 —— 内容读不到
-		// 也要看得出「这里有东西」，新块类型就是这样被发现的。
-		for _, sub := range b.Blocks {
-			out = append(out, blockLines(sub, depth+".")...)
-		}
-		if b.Summary != nil {
-			text("rich_message", b.Summary)
-		}
-		if b.Caption != nil {
-			text("caption", b.Caption.Text, b.Caption.Credit)
-		}
-		if len(out) == 0 && b.Type != "" {
+		text("rich_message", b.Summary)
+		if len(out) == 0 && b.Caption.Line() == "" && b.Type != "" {
 			out = append(out, tag("rich_message_unknown_block", b.Type))
 		}
 	}
+	text("caption", b.Caption)
 	return out
 }
 

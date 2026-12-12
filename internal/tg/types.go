@@ -63,10 +63,10 @@ type Message struct {
 		} `json:"inline_keyboard"`
 	} `json:"reply_markup"`
 	ViaBot *TGUser `json:"via_bot"`
-	// GuestBotCallerUser 是召唤访客 bot（Bot API 10.0 guest mode）代发这条的人。
-	// 被 @ 的 bot 不必是群成员就能往群里发一条，所以按召唤者论处。
+	// GuestBotCallerUser 和 GuestBotCallerChat 是触发访客 bot 回复的用户或聊天。
 	GuestBotCallerUser *TGUser `json:"guest_bot_caller_user"`
-	// GuestBot 是被召唤的那个 bot，入口把 From 换成召唤者时存在这里，不来自 TG。
+	GuestBotCallerChat *Chat   `json:"guest_bot_caller_chat"`
+	// GuestBot 是生成访客回复的 bot，由反广告入口记录，不来自 TG。
 	GuestBot *TGUser `json:"-"`
 
 	// 引用/回复的三种形态。广告号会把正文压到极短、把载荷全放进引用块，
@@ -311,7 +311,8 @@ type Sticker struct {
 
 // TextQuote 是用户手动选中的引文片段。
 type TextQuote struct {
-	Text string `json:"text"`
+	Text      string    `json:"text"`
+	RichTexts *RichText `json:"rich_texts"`
 }
 
 // ExternalReplyInfo 是回复其它聊天里的消息时 TG 给的原消息摘要。
@@ -337,16 +338,17 @@ type RichBlock struct {
 	Type string `json:"type"`
 	// 文本类块：paragraph / heading / pre / footer / blockquote /
 	// expandable_blockquote / pullquote / thinking / mathematical_expression
-	Text       *RichText `json:"text"`
-	Expression string    `json:"expression"`
-	Language   string    `json:"language"`
-	// 容器类块：collage / slideshow / details / 引用块 / 列表项
-	Blocks  []RichBlock       `json:"blocks"`
-	Items   []RichBlockItem   `json:"items"`
-	Cells   [][]RichBlockCell `json:"cells"`
-	Summary *RichText         `json:"summary"`
-	Caption *RichBlockCaption `json:"caption"`
-	Credit  *RichText         `json:"credit"`
+	Text       *RichText         `json:"text"`
+	Expression string            `json:"expression"`
+	Language   string            `json:"language"`
+	Blocks     []RichBlock       `json:"blocks"`
+	Items      []RichBlockItem   `json:"items"`
+	Cells      [][]RichBlockCell `json:"cells"`
+	Summary    *RichText         `json:"summary"`
+	Credit     *RichText         `json:"credit"`
+	// Caption 在媒体、拼图、幻灯片、地图块里是对象；表格的标题是 RichText，
+	// 两种形态都由 RichText 展平，媒体配文的署名也保留下来。
+	Caption *RichText `json:"caption"`
 	// buttons 块。富消息的按钮属于内容，转发不会像 reply_markup 那样被
 	// 丢掉，引流链接常常只挂在这里。
 	Buttons []RichMessageButton `json:"buttons"`
@@ -371,12 +373,6 @@ type RichBlockCell struct {
 	Text *RichText `json:"text"`
 }
 
-// RichBlockCaption 是媒体块的配文与署名。
-type RichBlockCaption struct {
-	Text   *RichText `json:"text"`
-	Credit *RichText `json:"credit"`
-}
-
 // RichMessageButton 是富消息自带的按钮。按钮的值与显示文字同等重要：
 // 正文只有一句无害的话、链接只挂在按钮上，是这类广告的常见形态。
 type RichMessageButton struct {
@@ -391,6 +387,12 @@ type RichMessageButton struct {
 	WebApp *struct {
 		URL string `json:"url"`
 	} `json:"web_app"`
+	LoginURL *struct {
+		URL string `json:"url"`
+	} `json:"login_url"`
+	SwitchInlineQueryChosenChat *struct {
+		Query string `json:"query"`
+	} `json:"switch_inline_query_chosen_chat"`
 	SwitchInlineQuery            string `json:"switch_inline_query"`
 	SwitchInlineQueryCurrentChat string `json:"switch_inline_query_current_chat"`
 }
@@ -430,15 +432,18 @@ func (t *RichText) UnmarshalJSON(b []byte) error {
 	case '{':
 		var node struct {
 			Text            *RichText          `json:"text"`
+			Credit          *RichText          `json:"credit"`
 			URL             string             `json:"url"`
 			Username        string             `json:"username"`
 			PhoneNumber     string             `json:"phone_number"`
 			EmailAddress    string             `json:"email_address"`
 			BankCardNumber  string             `json:"bank_card_number"`
+			Address         string             `json:"address"`
 			Hashtag         string             `json:"hashtag"`
 			Cashtag         string             `json:"cashtag"`
 			BotCommand      string             `json:"bot_command"`
 			AnchorName      string             `json:"anchor_name"`
+			Expression      string             `json:"expression"`
 			AlternativeText string             `json:"alternative_text"`
 			Button          *RichMessageButton `json:"button"`
 		}
@@ -448,9 +453,13 @@ func (t *RichText) UnmarshalJSON(b []byte) error {
 		if node.Text != nil {
 			t.Parts = append(t.Parts, node.Text.Parts...)
 		}
+		if node.Credit != nil {
+			t.Parts = append(t.Parts, node.Credit.Parts...)
+		}
 		for _, s := range []string{node.URL, node.Username, node.PhoneNumber,
 			node.EmailAddress, node.BankCardNumber, node.Hashtag, node.Cashtag,
-			node.BotCommand, node.AnchorName, node.AlternativeText} {
+			node.BotCommand, node.AnchorName, node.AlternativeText,
+			node.Address, node.Expression} {
 			t.add(s)
 		}
 		if node.Button != nil {
@@ -497,6 +506,12 @@ func (b RichMessageButton) Parts() []string {
 	}
 	if b.WebApp != nil {
 		out = append(out, b.WebApp.URL)
+	}
+	if b.LoginURL != nil {
+		out = append(out, b.LoginURL.URL)
+	}
+	if b.SwitchInlineQueryChosenChat != nil {
+		out = append(out, b.SwitchInlineQueryChosenChat.Query)
 	}
 	return out
 }

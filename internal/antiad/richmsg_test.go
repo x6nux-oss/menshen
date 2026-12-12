@@ -43,7 +43,11 @@ func TestMsgTextRichMessage(t *testing.T) {
 		{"type":"list","items":[{"label":"UNCENSORED",
 			"blocks":[{"type":"paragraph","text":"高清水印"}]}]},
 		{"type":"collage","blocks":[{"type":"photo","photo":[{"file_id":"x"}],
-			"caption":{"text":"相册配文"}}]},
+			"caption":{"text":"相册配文","credit":"署名"}}]},
+		{"type":"blockquote","blocks":[{"type":"paragraph","text":"引用内文"}]},
+		{"type":"expandable_blockquote","blocks":[{"type":"buttons","buttons":[
+			{"text":"登录","login_url":{"url":"https://ad.example/login"}}]}]},
+		{"type":"map","caption":{"text":"地图配文"},"location":{"latitude":1,"longitude":2}},
 		{"type":"buttons","buttons":[{"text":"VIEW CONTENT","url":"https://ad.example/btn"}]},
 		{"type":"mystery_block","payload":"z"}
 	]}}`
@@ -52,7 +56,8 @@ func TestMsgTextRichMessage(t *testing.T) {
 		"NEW PREMIUM DROP",
 		"看这里", "https://ad.example/go",
 		"UNCENSORED", "高清水印",
-		"<rich_message_media>图片 1 张</rich_message_media>", "<caption>相册配文</caption>",
+		"<rich_message_media>图片 1 张</rich_message_media>", "<caption>相册配文 署名</caption>",
+		"引用内文", "<button>登录 https://ad.example/login</button>", "<caption>地图配文</caption>",
 		"<button>VIEW CONTENT https://ad.example/btn</button>",
 		// 新块类型读不到内容，也要看得见有东西 —— 类型名是补渲染的入口。
 		"<rich_message_unknown_block>mystery_block</rich_message_unknown_block>",
@@ -60,6 +65,35 @@ func TestMsgTextRichMessage(t *testing.T) {
 		if !strings.Contains(got, w) {
 			t.Errorf("富消息正文缺 %q：\n%s", w, got)
 		}
+	}
+}
+
+func TestRichTableCaption(t *testing.T) {
+	got := msgTextOf(t, `{"rich_message":{"blocks":[
+		{"type":"table","caption":"表格标题","cells":[[{"text":"表格内文"}]]},
+		{"type":"table","caption":["网址",{"type":"url","text":"点击","url":"https://ad.example"}],"cells":[]}
+	]}}`)
+	for _, want := range []string{"表格标题", "表格内文", "网址 点击 https://ad.example"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("表格正文缺 %q：%s", want, got)
+		}
+	}
+}
+
+func TestRichQuoteAttribution(t *testing.T) {
+	var message tg.Message
+	if err := json.Unmarshal([]byte(`{"text":"看看","external_reply":{"chat":{"id":-10}},
+		"quote":{"text":"","rich_texts":["广告",{"type":"bold","text":"链接"}]}}`), &message); err != nil {
+		t.Fatal(err)
+	}
+	const withQuote = "看看\n<quote>广告 链接</quote>"
+	if got := judgingText(&message); got != withQuote {
+		t.Errorf("外部引文应进入判定，得到 %q", got)
+	}
+	message.ExternalReply = nil
+	message.ReplyToMessage = testutil.GroupMsg(-100, 55, 1, "未选中的内容")
+	if displayText(&message) != withQuote || judgingText(&message) != message.Text {
+		t.Error("群内引文应只留底选中片段，不归属回复者")
 	}
 }
 

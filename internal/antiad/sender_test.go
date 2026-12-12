@@ -47,6 +47,11 @@ func TestSenderOf(t *testing.T) {
 	if senderOf(m).ID != 999 {
 		t.Errorf("访客 bot 代发的发送者应是那个 bot，实际 %d", senderOf(m).ID)
 	}
+	m.GuestBotCallerUser = nil
+	m.GuestBotCallerChat = &tg.Chat{ID: -1009}
+	if guest := asSender(m); guest.GuestBot != m.From || guest.From != m.From {
+		t.Error("聊天身份触发的访客消息仍应归属 bot")
+	}
 }
 
 // TestGuestBotJudgedAsBot：bot 一律豁免对访客 bot 不成立，否则随意 @ 几个
@@ -92,6 +97,7 @@ func TestGuestBotAdNotPunishTriggerer(t *testing.T) {
 	)
 	m := testutil.GroupMsg(-100, guestBotID, 900, "贝斯国际源头黑u买卖 招代理 @BSGJUU8")
 	m.From.IsBot, m.From.Username = true, "BSGJUU_bot"
+	recordMessage(b, -100, 898, reporterID, "@BSGJUU_bot", m.Date-30, "")
 	// 广告 bot 回复的是举报者那条 /ad。
 	m.ReplyToMessage = testutil.GroupMsg(-100, reporterID, 899, "/ad")
 	m.GuestBotCallerUser = &tg.TGUser{ID: reporterID, Username: "reporter"}
@@ -123,6 +129,95 @@ func TestGuestBotAdNotPunishTriggerer(t *testing.T) {
 		reporterID).Scan(&hits)
 	if hits != 0 {
 		t.Errorf("举报者 ad_hits=%d，应为 0", hits)
+	}
+}
+
+func TestGuestSummonerNeedsOwnMention(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	message := testutil.GroupMsg(-100, 999, 900, "代发")
+	message.From.IsBot, message.From.Username = true, "AdsBot"
+	message.GuestBotCallerUser = &tg.TGUser{ID: 55}
+	message = asSender(message)
+	for _, text := range []string{
+		"@AdsBot2", "someone@AdsBot.example", "帮忙看看\n<quote>@AdsBot</quote>",
+		"<guest_bot>@AdsBot</guest_bot>", "转发\n<forwarded_from>@AdsBot</forwarded_from>",
+	} {
+		recordMessage(bot, -100, 899, 55, text, message.Date, "")
+		if caller := guestSummoner(bot, message); caller != nil {
+			t.Errorf("%q 不应视为直接召唤，实际归属 %d", text, caller.ID)
+		}
+	}
+	message.ReplyToMessage = testutil.GroupMsg(-100, 55, 899, "看看 @adsbot！")
+	if guestSummoner(bot, message) != message.GuestBotCallerUser {
+		t.Error("回复本人直接召唤时，应以原消息为准")
+	}
+	message.ReplyToMessage.From.ID = 56
+	if guestSummoner(bot, message) != nil {
+		t.Error("他人的 @ 不能作为召唤证据")
+	}
+	message.ReplyToMessage.From.ID = 55
+	message.ReplyToMessage.Date -= 3600
+	if guestSummoner(bot, message) != nil {
+		t.Error("超出召唤窗口的旧回复不能作为召唤证据")
+	}
+}
+
+func TestGuestSummonerIgnoresOlderMentionAfterReport(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, bot, -100)
+	message := testutil.GroupMsg(-100, 999, 900, "代发")
+	message.From.IsBot, message.From.Username = true, "AdsBot"
+	message.GuestBotCallerUser = &tg.TGUser{ID: 55}
+	recordMessage(bot, -100, 898, 55, "@AdsBot", message.Date-30, "")
+	HandleGroupMessage(bot, testutil.GroupMsg(-100, 55, 899, "/ad"))
+	if guestSummoner(bot, asSender(message)) != nil {
+		t.Error("缺少回复原文时，举报命令之前的 @ 不能作为召唤证据")
+	}
+}
+
+func TestGuestSummonerSameSecondReport(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, bot, -100)
+	message := testutil.GroupMsg(-100, 999, 900, "代发")
+	message.From.IsBot, message.From.Username = true, "AdsBot"
+	message.GuestBotCallerUser = &tg.TGUser{ID: 55}
+	message = asSender(message)
+	recordMessage(bot, -100, 898, 55, "@AdsBot", message.Date, "")
+	recordMessage(bot, -100, 899, 56, "路过", message.Date, "")
+	if guestSummoner(bot, message) == nil {
+		t.Fatal("同秒群友插话不应影响直接召唤归属")
+	}
+	HandleGroupMessage(bot, testutil.GroupMsg(-100, 55, 900, "/ad"))
+	message.MessageID = 901
+	if guestSummoner(bot, message) != nil {
+		t.Error("同秒举报之前的 @ 不能作为召唤证据")
+	}
+	recordMessage(bot, -100, 901, 55, "@AdsBot", message.Date, "")
+	message.MessageID = 902
+	if guestSummoner(bot, message) == nil {
+		t.Error("举报后重新直接召唤应正常归属")
+	}
+}
+
+func TestGuestBotCannotUseSummonerPermissions(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, bot, -100)
+	message := testutil.GroupMsg(-100, 999, 900, "/ban 555")
+	message.From.IsBot, message.From.Username = true, "GuestBot"
+	message.GuestBotCallerUser = &tg.TGUser{ID: 1}
+	message.ReplyToMessage = testutil.GroupMsg(-100, 1, 899, "@GuestBot")
+	HandleGroupMessage(bot, message)
+	message.MessageID++
+	message.Text = "MSU-AAAA-BBBB"
+	HandleGroupMessage(bot, message)
+	waitIdle(t, bot)
+	if fake.CountCalls("banChatMember") != 0 || fake.CountCalls("deleteMessage") != 0 {
+		t.Error("访客 bot 的回复不应作为召唤者的命令或解禁码执行")
+	}
+	for _, messageID := range []int64{900, 901} {
+		if recordedText(bot, -100, messageID) == "" {
+			t.Errorf("访客 bot 消息 %d 应按群内容留底", messageID)
+		}
 	}
 }
 

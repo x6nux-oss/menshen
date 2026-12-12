@@ -247,7 +247,7 @@ func fetchBotAbout(handle string) string {
 	return core.TruncateRunes(desc, 300)
 }
 
-var mentionRe = regexp.MustCompile(`@([A-Za-z][A-Za-z0-9_]{3,31})`)
+var mentionRe = regexp.MustCompile(`(?:^|[^\w@])@([A-Za-z][A-Za-z0-9_]{3,31})\b`)
 
 // mentionedBots 取出正文里 @ 到的 bot 用户名。TG 规定 bot 用户名必须以 bot 结尾。
 // 正文只有一串 @xxxbot 是召唤访客 bot 代发广告的典型手法，单列出来模型才看得清。
@@ -348,9 +348,8 @@ const guestSummonWindow = 10 * time.Minute
 //   - 直接 @ 这个 bot 的召唤语：它就是群内容，会进留底（也可能已判过、删过）。
 //   - 回复 bot 的消息试图举报的命令（/ad、/spam@x）：命令一律不留底。
 //
-// 所以判据取「触发者在本群最近一条留底里 @ 过这个 bot」：有召唤语才按他处置，
-// 只有举报命令（或什么都查不到）时留在 bot 名下。取证方向偏向不罚人 —— 这类
-// 代发是攻击者可控的归属，错了就是封一个无辜成员。
+// 优先查回复原文。没有原文时，最近一条留底与代发之间的消息 ID 必须都能
+// 对上留底，否则可能夹着同一秒发出的举报命令。证据不足时保留 bot 为发送者。
 func guestSummoner(b *core.Bot, m *tg.Message) *tg.TGUser {
 	caller := m.GuestBotCallerUser
 	if caller == nil || caller.ID <= 0 || m.Chat == nil {
@@ -364,18 +363,53 @@ func guestSummoner(b *core.Bot, m *tg.Message) *tg.TGUser {
 	if at == 0 {
 		at = time.Now().Unix()
 	}
+	since := at - int64(guestSummonWindow/time.Second)
 	var text string
-	if err := b.Store.Read.QueryRow(`SELECT text FROM group_messages
-		WHERE chat_id=? AND user_id=? AND at<=? AND at>?
-		ORDER BY at DESC LIMIT 1`,
-		m.Chat.ID, caller.ID, at, at-int64(guestSummonWindow/time.Second),
-	).Scan(&text); err != nil {
+	if reply := m.ReplyToMessage; reply != nil {
+		if reply.From == nil || reply.From.ID != caller.ID || reply.Chat == nil ||
+			reply.Chat.ID != m.Chat.ID || reply.MessageID >= m.MessageID ||
+			reply.Date <= since || reply.Date > at || len(reply.ForwardOrigin) > 0 {
+			return nil
+		}
+		text = reply.Text
+		if text == "" {
+			text = reply.Caption
+		}
+	} else {
+		if err := b.Store.Read.QueryRow(`WITH latest AS (
+			SELECT chat_id,message_id,text FROM group_messages
+			LEFT JOIN group_members USING(chat_id,user_id)
+			WHERE chat_id=?1 AND user_id=?2 AND message_id<?3 AND at<=?4 AND at>?5
+			  AND at>=COALESCE(last_msg_at,0)
+			ORDER BY at DESC,message_id DESC LIMIT 1
+		)
+		SELECT text FROM latest
+		WHERE ?3-message_id-1=(
+			SELECT COUNT(*) FROM group_messages
+			WHERE chat_id=latest.chat_id AND message_id>latest.message_id AND message_id<?3
+		)`,
+			m.Chat.ID, caller.ID, m.MessageID, at, since,
+		).Scan(&text); err != nil {
+			return nil
+		}
+		text = stripQuotedTail(text)
+		if strings.Contains(text, "\n<guest_bot>") || strings.Contains(text, "\n<forwarded_from>") {
+			return nil
+		}
+		text, _, _ = strings.Cut(text, "\n<")
+		if strings.HasPrefix(strings.TrimSpace(text), "<") {
+			return nil
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(text), "/") {
 		return nil
 	}
-	if !strings.Contains(strings.ToLower(text), "@"+strings.ToLower(bot.Username)) {
-		return nil
+	for _, match := range mentionRe.FindAllStringSubmatch(text, -1) {
+		if strings.EqualFold(match[1], bot.Username) {
+			return caller
+		}
 	}
-	return caller
+	return nil
 }
 
 // asSender 返回一份把 From 换成实际发言者的副本（不改原消息：同一条 update
@@ -383,7 +417,7 @@ func guestSummoner(b *core.Bot, m *tg.Message) *tg.TGUser {
 // 来源（见 msgText）；发送者仍是这个 bot，是否算在触发者头上由调用方按
 // guestSummoner 定（见 HandleGroupMessage）。
 func asSender(m *tg.Message) *tg.Message {
-	guest := m.GuestBotCallerUser != nil && m.From != nil && m.From.IsBot
+	guest := (m.GuestBotCallerUser != nil || m.GuestBotCallerChat != nil) && m.From != nil && m.From.IsBot
 	u := senderOf(m)
 	if u == m.From && !guest {
 		return m

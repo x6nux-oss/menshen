@@ -41,11 +41,8 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 	// 删除仍作用于这条消息本身。bot 一律豁免对这类不成立，否则换成频道身份
 	// 即可绕过检测。
 	m = asSender(m)
-	// 访客 bot 的代发默认记在那个 bot 名下（见 senderOf），处置只落在内容上。
-	// 但触发它的若是「直接 @ 这个 bot 的召唤语」，触发者就是召唤者，按他论处
-	// —— 广告 bot 的代发正是他要的。只有举报命令（/ad、/spam@x）触发的才
-	// 留在 bot 名下：命令不进留底，无法区分，但举报的人绝不能被罚，否则广告
-	// bot 回一条广告就能把举报者封掉。
+	// 访客 bot 的代发默认记在 bot 名下。只有证据表明触发者直接 @ 了这个 bot，
+	// 才把代发内容记到召唤者名下（见 guestSummoner）。
 	if m.GuestBot != nil {
 		if s := guestSummoner(b, m); s != nil {
 			cp := *m
@@ -135,16 +132,15 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 		gm = profileFromKept(b, m.Chat.ID, m.From.ID)
 	}
 
-	// 解禁码兑换：四条门槛全满足才截下这条消息（见 handleGroupRedeem），
-	// 否则照常留底、照常判定。
-	if handleGroupRedeem(b, conf, m) {
+	// 解禁码兑换只接收发言人本人提交的消息，访客 bot 生成的内容照常留底、判定。
+	if m.GuestBot == nil && handleGroupRedeem(b, conf, m) {
 		return
 	}
 
 	// 命令不是群聊内容：不留底（留了会被送进下一次复查），也不进判定。
-	// 取本人正文而不是 displayText，否则回复形态下被引用的原文会混进参数。
+	// 取本人正文，访客 bot 代发的命令样文本照常判定。
 	// 命令只在发出时执行一次：编辑一条旧命令不该再执行一遍。
-	if cmd, arg, ok := parseAdCommand(m.Text); ok {
+	if cmd, arg, ok := parseAdCommand(m.Text); ok && m.GuestBot == nil {
 		if !edited {
 			switch cmd {
 			case "/check":
@@ -566,7 +562,7 @@ func adExempt(b *core.Bot, snap *store.Snapshot, chatID int64, u *tg.TGUser,
 	// bot 的豁免只给有管理员权限的 —— 由末尾的群管理员判断兜底（另
 	// 一个反广告 bot 通常是管理员，判它的告警会互相删来删去）。普通成员
 	// bot（工具 bot）发什么判什么；antiad_judge_bots=0 时全部豁免。
-	// 访客 bot 与频道身份不走这里：入口处已把发送者换成了召唤者/频道。
+	// 访客代发和频道身份都按入口确认的发送者身份判断豁免。
 	if u.IsBot && snap.BotSettingInt(b.BotID(), "antiad_judge_bots", 1) != 1 {
 		return true
 	}

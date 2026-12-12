@@ -24,6 +24,10 @@ func TestRichTextFlatten(t *testing.T) {
 		{"裸链接", `{"type":"url","url":"https://ad.example/x"}`, []string{"https://ad.example/x"}},
 		{"@名与卡号", `{"type":"bank_card_number","text":"1234","bank_card_number":"6222 0000"}`,
 			[]string{"1234", "6222 0000"}},
+		{"地址", `{"type":"ton_address","text":"收款","address":"EQxxx"}`, []string{"收款", "EQxxx"}},
+		{"公式", `{"type":"mathematical_expression","expression":"12345"}`, []string{"12345"}},
+		{"选定聊天的按钮", `{"type":"button","button":{"text":"点击","switch_inline_query_chosen_chat":{"query":"客服"}}}`,
+			[]string{"点击", "客服"}},
 		{"自定义表情", `{"type":"custom_emoji","custom_emoji_id":"1","alternative_text":"🔥"}`,
 			[]string{"🔥"}},
 		{"空节点", `null`, nil},
@@ -99,5 +103,29 @@ func TestRichMessageBlockTags(t *testing.T) {
 	b := m.RichMessage.Blocks[3].Buttons[0]
 	if b.Text.Line() != "进入" || b.URL != "https://ad.example" {
 		t.Errorf("按钮 = %q / %q", b.Text.Line(), b.URL)
+	}
+}
+
+func TestRichBlockCaption(t *testing.T) {
+	for _, c := range []struct {
+		name, js string
+		want     []string
+	}{
+		{"媒体配文", `{"type":"photo","caption":{"text":"配文","credit":"署名"}}`, []string{"配文", "署名"}},
+		{"表格标题", `{"type":"table","caption":"标题"}`, []string{"标题"}},
+		{"富文本标题", `{"type":"table","caption":[{"type":"bold","text":"标题"}]}`, []string{"标题"}},
+		{"标题链接", `{"type":"table","caption":{"type":"url","text":"标题","url":"https://ad.example"}}`,
+			[]string{"标题", "https://ad.example"}},
+	} {
+		var b RichBlock
+		if err := json.Unmarshal([]byte(c.js), &b); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := b.Caption.Line()
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: Caption.Line() = %q，缺 %q", c.name, got, w)
+			}
+		}
 	}
 }
