@@ -314,21 +314,8 @@ func bannedInChat(b *core.Bot, chatID, uid int64) bool {
 	if uid <= 0 {
 		return false
 	}
-	raw, err := b.TG.Call("getChatMember", map[string]any{
-		"chat_id": chatID, "user_id": uid,
-	})
-	if err != nil {
-		return false
-	}
-	var resp tg.ChatMemberResp
-	if json.Unmarshal(raw, &resp) != nil || !resp.OK {
-		return false
-	}
-	if resp.Result.Status == "kicked" {
-		return true
-	}
-	return resp.Result.Status == "restricted" &&
-		resp.Result.IsMember != nil && !*resp.Result.IsMember
+	st := chatMemberState([]*core.Bot{b}, chatID, uid)
+	return st != nil && st.banned()
 }
 
 // participantGoneDesc 报告禁言失败的错误文本是否直接说明对方不在群里。

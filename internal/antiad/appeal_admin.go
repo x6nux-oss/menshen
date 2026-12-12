@@ -46,7 +46,9 @@ func AdminLiftAppeal(b *core.Bot, appealID, byUID int64) error {
 		}
 		return nil
 	}
-	liftAppealPenalties(b, ap.ID, ap.UserID, penalties)
+	if err := liftAppealPenalties(b, ap.ID, ap.UserID, penalties); err != nil {
+		return err
+	}
 	slog.Info("申诉：管理员人工解除", "appeal", ap.ID, "uid", ap.UserID, "by", byUID)
 	return nil
 }

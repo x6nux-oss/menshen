@@ -2,7 +2,6 @@ package antiad
 
 import (
 	"fmt"
-	"html"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"menshen/internal/core"
 	"menshen/internal/store"
-	"menshen/internal/tg"
 )
 
 // unbanPayload 把冷判定记录号编码进 deep link 的 start 参数。
@@ -199,42 +197,6 @@ func unbanGateBump(sh *core.Shared, uid int64) {
 
 // unbanGateClear 在成功解除后清掉计数，下次再被限制时从头开始。
 func unbanGateClear(sh *core.Shared, uid int64) { cachesOf(sh).unbanGate.Delete(uid) }
-
-// deep link 的 start 流程由申诉通道处理（见 appeal.go）：
-// 列出有效限制 → 写理由/直接申诉 → AI 复判 → 网页验证。
-// 这里只保留 join_mutes 的读写、退避闸与解除动作，供申诉流程复用。
-
-// liftJoinMute 解除限制并收尾：恢复权限、撤掉群里那条通知、清记录。
-func liftJoinMute(b *core.Bot, dmChat, groupID int64, u *tg.TGUser,
-	rec joinMuteRec, note string) {
-
-	NoteLifted(b.Shared, groupID, u.ID)
-	ok, desc := Unmute(b, groupID, u.ID)
-	if !ok {
-		// 如实告知失败，避免对方以为已可发言。
-		b.Send(dmChat, "⚠️ 复核通过，但解除限制时出错："+
-			html.EscapeString(core.TruncateRunes(desc, 100))+
-			"\n\n请联系群管理员处理。", nil)
-		return
-	}
-
-	dropJoinMute(b, groupID, u.ID)
-	unbanGateClear(b.Shared, u.ID)
-
-	// 群里那条已被限制的通知留着会造成误解，撤掉。
-	if rec.NoticeMsg != 0 {
-		b.TG.Call("deleteMessage", map[string]any{
-			"chat_id": groupID, "message_id": rec.NoticeMsg,
-		})
-	}
-
-	msg := "✅ <b>限制已解除</b>\n\n你现在可以在群里正常发言了。"
-	if note != "" {
-		msg += "\n\n<i>" + html.EscapeString(note) + "</i>"
-	}
-	b.Send(dmChat, msg, nil)
-	slog.Info("自助解除：已放行", "chat", groupID, "uid", u.ID, "尝试次数", rec.Attempts+1)
-}
 
 // humanDuration 把等待时长格式化为可读文本。
 func humanDuration(d time.Duration) string {

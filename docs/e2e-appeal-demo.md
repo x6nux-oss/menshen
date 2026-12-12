@@ -78,7 +78,7 @@ Cloudflare 官方地址，生产不要配置。
    解禁码与库中一致并已私聊下发。
 5. **兑换**：群管理员在群里发解禁码；`ad_whitelist` 出现该 bot / 群 / 用户，
    `source=appeal`，有效期 24h（23–25h 容差）；申诉单结案为 `redeemed`，
-   `appeal_redeems` 有一条本群兑换记录，假 Telegram 收到 `unbanChatMember`。
+   `appeal_redeems` 有一条本群兑换记录，模拟 Telegram 中申诉人的发言权限已经恢复。
 
 ## 边界
 

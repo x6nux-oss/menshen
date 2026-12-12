@@ -115,7 +115,7 @@ func ubanInChat(sh *core.Shared, bots []*core.Bot, chatID, uid int64) string {
 	switch {
 	case st == nil:
 		return "" // 问不到（bot 不在群里 / 无权限），也就解不了
-	case st.Status == "kicked":
+	case st.banned():
 		for _, b := range bots {
 			if ok, _ := Unban(b, chatID, uid); ok {
 				return "unbanned"

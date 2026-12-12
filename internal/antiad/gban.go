@@ -1,6 +1,7 @@
 package antiad
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -208,7 +209,7 @@ func callFirstOK(bots []*core.Bot, method string, payload map[string]any) (bool,
 // 失败只记日志：bot 在某个群没有封禁权限、或对方本就不在那个群，
 // 都是常态而非故障，不应让一个群的失败影响其余群。
 func EnforceGban(sh *core.Shared, uid int64, reason string) {
-	n := gbanFanover(sh, uid, "banChatMember", nil, false)
+	n, _ := gbanFanover(sh, uid, "banChatMember", nil, false)
 	slog.Info("联合封禁已执行", "uid", uid, "群数", n, "理由", reason)
 }
 
@@ -330,12 +331,12 @@ func penaltyRowsActive(sh *core.Shared, botID, chatID, uid int64) bool {
 //
 // 只处理有 gban_muted 流水、且群里没有其他生效处罚的群：无记录时不处理
 // （可能是人类管理员施加的禁言，解除会把用户提到群默认权限之上）。
-func gbanLiftRecorded(sh *core.Shared, uid int64) {
+func gbanLiftRecorded(sh *core.Shared, uid int64) error {
 	rows, err := sh.Store.Read.Query(`SELECT DISTINCT chat_id FROM antiad_log
 		WHERE user_id=? AND action='gban_muted' AND lifted_at=0 LIMIT 100`, uid)
 	if err != nil {
 		slog.Error("联合封禁：读取待解除的禁言失败", "uid", uid, "err", err)
-		return
+		return err
 	}
 	var chats []int64
 	for rows.Next() {
@@ -345,10 +346,16 @@ func gbanLiftRecorded(sh *core.Shared, uid int64) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		slog.Error("联合封禁：读取待解除的禁言中断", "uid", uid, "err", err)
+		return err
+	}
 
+	var failures []error
 	for _, chatID := range chats {
 		bots := botsOfChat(sh, chatID)
 		if len(bots) == 0 {
+			failures = append(failures, fmt.Errorf("群 %d 没有可用 bot", chatID))
 			continue
 		}
 		skip := false
@@ -363,20 +370,30 @@ func gbanLiftRecorded(sh *core.Shared, uid int64) {
 				"chat", chatID, "uid", uid)
 			continue
 		}
+		var lifted bool
+		var desc string
 		for _, b := range bots {
-			if ok, _ := Unmute(b, chatID, uid); !ok {
-				continue
+			lifted, desc = Unmute(b, chatID, uid)
+			if lifted {
+				break
 			}
-			slog.Info("联合封禁：已解除禁言", "chat", chatID, "uid", uid)
-			if _, err := sh.Store.Write.Exec(`UPDATE antiad_log SET lifted_at=?
-				WHERE user_id=? AND action='gban_muted' AND lifted_at=0
-				AND chat_id=?`, time.Now().Unix(), uid, chatID); err != nil {
-				slog.Error("联合封禁：标记禁言已解除失败",
-					"chat", chatID, "uid", uid, "err", err)
-			}
-			break
+		}
+		if !lifted {
+			failures = append(failures, fmt.Errorf(
+				"群 %d 解除禁言失败：%s", chatID, desc))
+			continue
+		}
+		slog.Info("联合封禁：已解除禁言", "chat", chatID, "uid", uid)
+		if _, err := sh.Store.Write.Exec(`UPDATE antiad_log SET lifted_at=?
+			WHERE user_id=? AND action='gban_muted' AND lifted_at=0
+			AND chat_id=?`, time.Now().Unix(), uid, chatID); err != nil {
+			slog.Error("联合封禁：标记禁言已解除失败",
+				"chat", chatID, "uid", uid, "err", err)
+			failures = append(failures, fmt.Errorf(
+				"群 %d 标记禁言已解除失败：%w", chatID, err))
 		}
 	}
+	return errors.Join(failures...)
 }
 
 // gbanFanover 是封禁/解除的公共执行器：chats 为 nil 时遍历全局组覆盖的
@@ -385,16 +402,17 @@ func gbanLiftRecorded(sh *core.Shared, uid int64) {
 // 封禁按各群自己的处置方式执行（见 gbanApply）；解除是无条件修复动作
 // （dryrun 群也会执行，因其过去可能已实际封禁），只带 only_if_banned。
 func gbanFanover(sh *core.Shared, uid int64, method string, chats []int64,
-	onlyIfBanned bool) int {
+	onlyIfBanned bool) (int, error) {
 	sem := gbanSem
-	done := make(chan struct{})
+	done := make(chan error)
 	n := 0
 
 	work := func(bots []*core.Bot, chatID int64) {
 		n++
 		go func() {
 			sem <- struct{}{}
-			defer func() { <-sem; done <- struct{}{} }()
+			var err error
+			defer func() { <-sem; done <- err }()
 			if method == "banChatMember" && !onlyIfBanned {
 				gbanActInChat(sh, bots, chatID, uid)
 				return
@@ -403,7 +421,15 @@ func gbanFanover(sh *core.Shared, uid int64, method string, chats []int64,
 			if onlyIfBanned {
 				payload["only_if_banned"] = true
 			}
-			callFirstOK(bots, method, payload)
+			if ok, desc := callFirstOK(bots, method, payload); !ok {
+				err = fmt.Errorf("群 %d 解封失败：%s", chatID, desc)
+				return
+			}
+			if _, writeErr := sh.Store.Write.Exec(`UPDATE antiad_log SET lifted_at=?
+				WHERE chat_id=? AND user_id=? AND action='gban_banned'
+				AND lifted_at=0`, time.Now().Unix(), chatID, uid); writeErr != nil {
+				err = fmt.Errorf("群 %d 标记封禁已解除失败：%w", chatID, writeErr)
+			}
 		}()
 	}
 
@@ -418,10 +444,13 @@ func gbanFanover(sh *core.Shared, uid int64, method string, chats []int64,
 			}
 		}
 	}
-	for i := 0; i < n; i++ {
-		<-done
+	var errs []error
+	for range n {
+		if err := <-done; err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return n
+	return n, errors.Join(errs...)
 }
 
 // LiftGban 解除全局组封禁：移出名单并在全局组覆盖范围内解封。
@@ -429,13 +458,20 @@ func gbanFanover(sh *core.Shared, uid int64, method string, chats []int64,
 // unbanChatMember 必须带 only_if_banned —— 不带时，对一个未封禁
 // 的用户调用，Telegram 的语义是先移出群再解除封禁，解封动作
 // 反而会将该用户移出群聊。
-func LiftGban(sh *core.Shared, uid int64) {
+func LiftGban(sh *core.Shared, uid int64) error {
 	if err := gbanRemove(sh, uid); err != nil {
 		slog.Error("联合封禁：移出名单失败", "uid", uid, "err", err)
+		return err
 	}
-	n := gbanFanover(sh, uid, "unbanChatMember", nil, true)
-	gbanLiftRecorded(sh, uid)
+	n, scanErr := gbanFanover(sh, uid, "unbanChatMember", nil, true)
+	liftErr := gbanLiftRecorded(sh, uid)
+	if err := errors.Join(scanErr, liftErr); err != nil {
+		slog.Warn("联合封禁：部分群未解除，可稍后重试",
+			"uid", uid, "群数", n, "err", err)
+		return err
+	}
 	slog.Info("联合封禁已解除", "uid", uid, "群数", n)
+	return nil
 }
 
 // ---- 专属联合封禁组 ----
@@ -502,11 +538,11 @@ func GbanOwnRemoveBan(sh *core.Shared, ownerID, uid int64) error {
 	if err := sh.Cache.Reload(); err != nil {
 		return err
 	}
+	var fanoutErr error
 	if snap := sh.Cache.Snap(); snap.GbanOwnOn(ownerID) {
-		gbanFanover(sh, uid, "unbanChatMember", ownChats(snap, ownerID), true)
+		_, fanoutErr = gbanFanover(sh, uid, "unbanChatMember", ownChats(snap, ownerID), true)
 	}
-	gbanLiftRecorded(sh, uid)
-	return nil
+	return errors.Join(fanoutErr, gbanLiftRecorded(sh, uid))
 }
 
 // EnforceGbanOwn 在专属组的生效群里执行封禁。组没开或群没圈就没有覆盖，
@@ -539,8 +575,7 @@ func LiftGbanForChat(sh *core.Shared, botID, chatID, uid int64, includeGlobal bo
 	var lifted []string
 	snap := sh.Cache.Snap()
 	if includeGlobal && botInGlobal(snap, botID) {
-		if _, ok := snap.Gban[uid]; ok {
-			LiftGban(sh, uid)
+		if _, ok := snap.Gban[uid]; ok && LiftGban(sh, uid) == nil {
 			lifted = append(lifted, "全局联合封禁组")
 		}
 	}
@@ -570,8 +605,7 @@ func LiftGbanForChat(sh *core.Shared, botID, chatID, uid int64, includeGlobal bo
 func AdminLiftGban(sh *core.Shared, adminUID, target int64) string {
 	var lifted []string
 	snap := sh.Cache.Snap()
-	if _, ok := snap.Gban[target]; ok {
-		LiftGban(sh, target)
+	if _, ok := snap.Gban[target]; ok && LiftGban(sh, target) == nil {
 		lifted = append(lifted, "全局联合封禁组")
 	}
 	owners := []int64{adminUID}

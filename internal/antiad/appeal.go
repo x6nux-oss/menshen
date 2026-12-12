@@ -449,6 +449,10 @@ func showAppealProgress(b *core.Bot, dmChat int64, ap appealRec) {
 	case "code":
 		sendUnlockCode(b, dmChat, ap)
 	case "noweb":
+		if ap.AIResult == "overturn" {
+			b.Send(dmChat, "申诉复核已通过，但部分限制未能解除，正在等管理员处理。", nil)
+			return
+		}
 		b.Send(dmChat, "⏳ 你的申诉已提交复核，当前无法进行网页验证，"+
 			"正在等管理员人工处理。\n\n<i>请勿重复发起申诉；若长时间没有结果，"+
 			"可联系群管理员。</i>", nil)
@@ -648,7 +652,12 @@ func runAppealAI(b *core.Bot, appealID, uid int64) {
 		enterWebOrNoWeb(b, appealID, uid, penalties)
 		return
 	}
-	liftAppealPenalties(b, appealID, uid, penalties)
+	if err := liftAppealPenalties(b, appealID, uid, penalties); err != nil {
+		updateAppeal(b.Shared, appealID, `status='noweb'`)
+		ap, _ = loadAppealByID(b.Store, appealID)
+		showAppealProgress(b, uid, ap)
+		pushAppealCard(b, ap, penalties, appealCardLiftFailed, hasGbanPenalty(penalties), appealCardExtra{})
+	}
 }
 
 // appealVerdict 是申诉复判的结果。
@@ -738,15 +747,18 @@ func judgeAppeal(b *core.Bot, snap *store.Snapshot, uid int64,
 		return appealVerdict{}, fmt.Errorf("申诉复核未返回 JSON")
 	}
 	var out struct {
-		Uphold     bool    `json:"uphold"`
+		Uphold     *bool   `json:"uphold"`
 		Confidence float64 `json:"confidence"`
 		Reason     string  `json:"reason"`
 	}
 	if err := json.Unmarshal([]byte(obj), &out); err != nil {
 		return appealVerdict{}, fmt.Errorf("申诉复核 JSON 解析失败: %w", err)
 	}
+	if out.Uphold == nil {
+		return appealVerdict{}, fmt.Errorf("申诉复核未明确返回 uphold")
+	}
 	return appealVerdict{
-		Uphold: out.Uphold, Confidence: out.Confidence,
+		Uphold: *out.Uphold, Confidence: out.Confidence,
 		Reason: out.Reason, Model: reply.Model, Cost: reply.Cost,
 	}, nil
 }
@@ -816,43 +828,75 @@ const appealSystemPrompt = "You are the anti-ad reviewer for Telegram groups, no
 
 // ---- 解除与流转 ----
 
+func liftAppealChat(b *core.Bot, chatID, uid int64, ban, mute bool) (bool, string) {
+	if ban && mute {
+		state := chatMemberState([]*core.Bot{b}, chatID, uid)
+		if state == nil {
+			return false, "无法确认成员状态"
+		}
+		ban, mute = state.banned(), state.Muted
+	}
+	if mute {
+		return LiftMute(b, chatID, uid)
+	}
+	if ban {
+		if ok, desc := Unban(b, chatID, uid); !ok {
+			return false, desc
+		}
+	}
+	if rec, found := loadJoinMute(b.Store, chatID, uid); found && rec.BotID == b.BotID() {
+		dropJoinMute(b, chatID, uid)
+		if rec.NoticeMsg != 0 {
+			DeleteMessage(b, chatID, rec.NoticeMsg)
+		}
+	}
+	MarkPenaltiesLifted(b, chatID, uid)
+	return true, ""
+}
+
 // liftAppealPenalties 撤销处罚并通知。
-func liftAppealPenalties(b *core.Bot, appealID, uid int64, penalties []appealPenalty) {
-	hadGban := false
+func liftAppealPenalties(b *core.Bot, appealID, uid int64, penalties []appealPenalty) error {
+	var hadGban, failed bool
+	chats := make(map[int64]struct{ ban, mute bool })
+	for _, penalty := range penalties {
+		switch penalty.Type {
+		case "join_profile", "prewarm", "message":
+			actions := chats[penalty.ChatID]
+			if IsBanAction(penalty.Action) {
+				actions.ban = true
+			} else {
+				actions.mute = true
+			}
+			chats[penalty.ChatID] = actions
+		}
+	}
+	for chatID, actions := range chats {
+		if ok, desc := liftAppealChat(b, chatID, uid, actions.ban, actions.mute); !ok {
+			failed = true
+			slog.Warn("申诉：解除群限制失败", "chat", chatID, "uid", uid, "err", desc)
+		}
+	}
 	for _, p := range penalties {
 		switch p.Type {
-		case "join_profile", "prewarm":
-			if ok, desc := LiftMute(b, p.ChatID, uid); !ok {
-				slog.Warn("申诉：解除禁言失败", "chat", p.ChatID, "uid", uid, "err", desc)
-				continue
-			}
-		case "message":
-			// 记录上是封禁的就解封：对已封禁者只解除禁言不会把他
-			// 放回群里，而他重新进群又会被当广告号处理。
-			if p.Action == "banned" || p.Action == "deleted_banned" {
-				if ok, desc := Unban(b, p.ChatID, uid); !ok {
-					slog.Warn("申诉：解除封禁失败", "chat", p.ChatID, "uid", uid, "err", desc)
-				} else {
-					MarkPenaltiesLifted(b, p.ChatID, uid)
-				}
-				continue
-			}
-			if ok, desc := LiftMute(b, p.ChatID, uid); !ok {
-				slog.Warn("申诉：解除禁言失败", "chat", p.ChatID, "uid", uid, "err", desc)
-			}
 		case "gban":
 			hadGban = true
-			LiftGban(b.Shared, uid)
+			if err := LiftGban(b.Shared, uid); err != nil {
+				failed = true
+			}
 		case "gban_own":
 			// 专属组：账本归 bot 的归属人，AI 撤销同样要把它移掉，
 			// 否则他重新进群又会被拦。
 			hadGban = true
 			if rec := b.Cache.Snap().Bots[b.BotID()]; rec != nil {
 				if err := GbanOwnRemoveBan(b.Shared, rec.OwnerID, uid); err != nil {
+					failed = true
 					slog.Error("申诉：解除专属联合封禁失败", "uid", uid, "err", err)
 				}
 			}
 		}
+	}
+	if failed {
+		return fmt.Errorf("部分限制未能解除，请检查群内封禁状态和机器人权限后重试")
 	}
 	unbanGateClear(b.Shared, uid)
 	updateAppeal(b.Shared, appealID, `status='lifted'`)
@@ -863,6 +907,7 @@ func liftAppealPenalties(b *core.Bot, appealID, uid int64, penalties []appealPen
 		"<i>请确认账号资料与发言不再包含推广或引流内容。</i>", nil)
 	pushAppealCard(b, ap, penalties, appealCardBrief, hadGban, appealCardExtra{})
 	slog.Info("申诉：AI 撤销原判，已解除", "appeal", appealID, "uid", uid, "gban", hadGban)
+	return nil
 }
 
 // enterWebOrNoWeb 走网页验证；网页不可用时进入 noweb（§1.6）。
@@ -907,6 +952,7 @@ const (
 	appealCardNoWeb
 	appealCardFull
 	appealCardFailed
+	appealCardLiftFailed
 )
 
 // appealCardExtra 是卡片上的补充信息：网页验证信号与关联账号。
@@ -925,6 +971,8 @@ func pushAppealCard(b *core.Bot, ap appealRec, penalties []appealPenalty,
 		sb.WriteString("✅ <b>申诉已自动解除</b>\n\n")
 	case appealCardNoWeb:
 		sb.WriteString("📝 <b>申诉：网页验证不可用</b>\n\n")
+	case appealCardLiftFailed:
+		sb.WriteString("<b>申诉复核通过，部分限制未能解除，请人工处理</b>\n\n")
 	case appealCardFailed:
 		sb.WriteString("❌ <b>申诉未通过网页验证</b>\n\n")
 	case appealCardFull:

@@ -236,7 +236,7 @@ func HandleAdCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg string)
 		// 复查的代表消息如果只有 t.me 链接，同样展开一次预览：复查要看的
 		// 正是链接指向的内容。
 		enrichLinkPreviews(b, snap, conf, tgt, &state)
-		reviewAndAct(b, snap, conf, tgt, profile, state, p)
+		reviewAndAct(b, snap, conf, tgt, state, p)
 	}) {
 		p.busy(alertTTLOf(b, snap))
 	}
@@ -454,7 +454,7 @@ func alertTTLOf(b *core.Bot, snap *store.Snapshot) time.Duration {
 
 // reviewAndAct 跑复查并按处置矩阵动作，结果逐步编辑进进度消息。
 func reviewAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, tgt *tg.Message,
-	profile senderProfile, state adState, p *checkProgress) {
+	state adState, p *checkProgress) {
 
 	chatID := conf.ChatID
 	// 复查绕过全部缓存：简介与资料挂链取最新，资料放行不套用
@@ -462,7 +462,7 @@ func reviewAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, tgt *tg
 	// 缓存放行挡成维持原判。
 	enrichSenderFresh(b, &state.Sender)
 	// 同上：定案与资料放行都用补全过的画像。
-	profile = state.Sender
+	profile := state.Sender
 	ttl := alertTTLOf(b, snap)
 
 	// ① 硬规则最先判：人工复查同样先过一遍（模型对冒用角色扮演会判正常，
@@ -641,10 +641,14 @@ func reviewProfileOnly(b *core.Bot, snap *store.Snapshot, conf store.BotChat,
 			renderReviewClean(b, msg, v, false), nil, ttl)
 		return
 	}
-	// 复查判成广告号：之前的资料放行作废 —— 那份资料重新成了广告证据。
-	if !conf.Dryrun {
-		DropProfileOK(b, u.ID, "资料复查判为广告号")
+	if conf.Dryrun {
+		msg.Text = joinProfileText(u, prof.Bio, v)
+		logAd(b, msg, v, "dryrun:"+actionJoinMuted, "资料复查（演练）")
+		p.finish("<b>资料复查结果</b>\n"+userLink(u.ID)+" 的资料被判为广告，演练未处置。", nil, ttl)
+		return
 	}
+	// 复查判成广告号：之前的资料放行作废 —— 那份资料重新成了广告证据。
+	DropProfileOK(b, u.ID, "资料复查判为广告号")
 	// 已经在进群类限制里：applyJoinMuteNotify 会直接返回，但管理员显式发起
 	// 的复查不能没有回执。给一条说明收尾即可，不重复禁言、不重复流水。
 	if _, ok := loadJoinMute(b.Store, chatID, u.ID); ok {

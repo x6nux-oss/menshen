@@ -51,6 +51,15 @@ func Unmute(b *core.Bot, chatID, uid int64) (bool, string) {
 	if uid < 0 {
 		return Unban(b, chatID, uid)
 	}
+	st := chatMemberState([]*core.Bot{b}, chatID, uid)
+	if st == nil {
+		slog.Warn("反广告：无法确认成员状态，未解除禁言", "chat", chatID, "uid", uid)
+		return false, "无法确认成员状态，未解除禁言"
+	}
+	if st.banned() {
+		slog.Info("反广告：保留已有封禁", "chat", chatID, "uid", uid)
+		return false, noteAlreadyBanned
+	}
 	ok, desc := b.CallOK("restrictChatMember", map[string]any{
 		"chat_id": chatID, "user_id": uid,
 		"permissions": map[string]any{

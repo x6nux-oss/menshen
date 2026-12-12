@@ -76,6 +76,9 @@ func (f *FakeTG) Call(method string, payload any) (json.RawMessage, error) {
 	if r, ok := f.Resp[method]; ok {
 		return json.RawMessage(r), nil
 	}
+	if method == "getChatMember" {
+		return json.RawMessage(`{"ok":true,"result":{"status":"member"}}`), nil
+	}
 	return json.RawMessage(`{"ok":true,"result":{"message_id":1,"id":42}}`), nil
 }
 

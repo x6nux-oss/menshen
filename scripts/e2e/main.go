@@ -258,7 +258,7 @@ func (d *demo) injectAd() error {
 		if !d.tg.hasCall("deleteMessage", "message_id", 501) {
 			return false, nil
 		}
-		if !d.tg.hasCall("restrictChatMember", "user_id", userID) {
+		if !d.tg.isMuted() {
 			return false, nil
 		}
 		return true, nil
@@ -410,7 +410,7 @@ func (d *demo) webCheck() error {
 		return fmt.Errorf("假 Telegram 没有收到解禁码消息")
 	}
 	if d.ts.count() == 0 {
-		return fmt.Errorf("Turnstile 校验端点从未被调用")
+		return fmt.Errorf("未调用 Turnstile 校验端点")
 	}
 	d.steps = append(d.steps, fmt.Sprintf(
 		"web_checks: 1 pass；解禁码 %s 已私聊下发", out.Code))
@@ -479,8 +479,8 @@ func (d *demo) redeem() error {
 	if redeems != 1 {
 		return fmt.Errorf("应写 1 条兑换记录，实际 %d", redeems)
 	}
-	if d.tg.count("unbanChatMember") == 0 {
-		return fmt.Errorf("兑换后没有调用 unbanChatMember")
+	if d.tg.isMuted() {
+		return fmt.Errorf("兑换后申诉人仍被禁言")
 	}
 	d.steps = append(d.steps, fmt.Sprintf(
 		"ad_whitelist: source=%s 剩余 %s；appeals=redeemed；兑换记录 1 条",
@@ -567,6 +567,7 @@ type fakeTG struct {
 	calls    []tgCall
 	messages []sentMsg
 	nextID   int64
+	muted    bool
 }
 
 type sentMsg struct {
@@ -589,6 +590,10 @@ func (f *fakeTG) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, tgCall{method: method, payload: payload})
+	if method == "restrictChatMember" && num(payload["chat_id"]) == chatID && num(payload["user_id"]) == userID {
+		permissions, _ := payload["permissions"].(map[string]any)
+		f.muted = permissions["can_send_messages"] != true
+	}
 	f.mu.Unlock()
 
 	var result any = true
@@ -609,8 +614,10 @@ func (f *fakeTG) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status := "member"
 		if uid == adminID {
 			status = "administrator"
+		} else if uid == userID && num(payload["chat_id"]) == chatID && f.isMuted() {
+			status = "restricted"
 		}
-		result = map[string]any{"status": status,
+		result = map[string]any{"status": status, "is_member": true, "can_send_messages": status != "restricted",
 			"user": map[string]any{"id": uid, "is_bot": false,
 				"first_name": "E2E User", "username": "e2e_user"}}
 	case "getChatAdministrators":
@@ -643,6 +650,12 @@ func tokenBotID(token string) int64 {
 	prefix, _, _ := strings.Cut(token, ":")
 	id, _ := strconv.ParseInt(prefix, 10, 64)
 	return id
+}
+
+func (f *fakeTG) isMuted() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.muted
 }
 
 func (f *fakeTG) count(method string) int {
@@ -693,11 +706,12 @@ func (f *fakeTG) messageContaining(chat int64, sub string) (string, bool) {
 func (f *fakeTG) lastCall() (string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for i := len(f.calls) - 1; i >= 0; i-- {
-		raw, _ := json.Marshal(f.calls[i].payload)
-		return f.calls[i].method, tail(string(raw), 800)
+	if len(f.calls) == 0 {
+		return "", ""
 	}
-	return "", ""
+	last := f.calls[len(f.calls)-1]
+	raw, _ := json.Marshal(last.payload)
+	return last.method, tail(string(raw), 800)
 }
 
 // ---- 假模型上游 ----

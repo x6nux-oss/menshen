@@ -7,6 +7,33 @@ import (
 	"menshen/internal/testutil"
 )
 
+func TestCheckProfileDryrunOnlyLogs(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiadMode(t, bot, -100, true)
+	fake.Resp["getChat"] = `{"ok":true,"result":{"id":555,"bio":"日入5000 私聊我"}}`
+	fakeAIWith(t, bot, soReply("ad", 0.95, "scam", "account"),
+		llmReply(true, 0.9, "scam", "account"))
+	recordJoin(bot, -100, 555, 1700000000)
+
+	HandleGroupMessage(bot, testutil.GroupMsg(-100, 1, 9, "/check 555"))
+	waitIdle(t, bot)
+
+	if fake.CountCalls("restrictChatMember") != 0 || fake.CountCalls("banChatMember") != 0 {
+		t.Error("演练复查不应实际限制用户")
+	}
+	if _, found := loadJoinMute(bot.Store, -100, 555); found {
+		t.Error("演练复查不应写入进群限制")
+	}
+	if countRows(t, bot, `SELECT COUNT(*) FROM antiad_log WHERE chat_id=-100 AND user_id=555
+		AND action='dryrun:join_muted' AND text LIKE '%日入5000%'`) != 1 {
+		t.Error("应记录演练流水和复查资料")
+	}
+	edits := checkEdits(fake)
+	if len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "演练未处置") {
+		t.Error("复查结果应说明演练未处置")
+	}
+}
+
 // TestCheckShowsModelWithoutUpstreamPrefix：/check 卡片上的模型名要剥掉
 // 上游前缀 —— <上游名>/<模型ID> 是内部路由与流水口径（换模型校准阈值时
 // 要知道是谁答的），发给群里的卡片只该有模型 ID。上游名保证不含 /

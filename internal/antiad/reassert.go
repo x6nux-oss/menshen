@@ -244,9 +244,9 @@ func ReassertActiveMutes(sh *core.Shared) {
 		}
 		st := chatMemberState([]*core.Bot{rec}, it.chatID, it.uid)
 		// st.Muted 为真 = 现在 can_send_messages=false = 还在限制里，跳过；
-		// 人已离群（left/kicked）没有权限可改，也跳过。只有当他在群里、
-		// 且能发言时，才说明我们的禁言被外部解除了。
-		if st == nil || st.Status == "left" || st.Status == "kicked" || st.Muted {
+		// 人已离群（left/kicked，或受限但不再在群）没有权限可改，也跳过。
+		// 只有当他在群里、且能发言时，才说明我们的禁言被外部解除了。
+		if st == nil || !st.Member || st.Muted {
 			continue
 		}
 		if !reassertAllowed(sh, it.chatID, it.uid) {

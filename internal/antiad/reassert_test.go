@@ -19,6 +19,19 @@ func memberInfo(uid int64, status string, canSend *bool) *tg.ChatMemberInfo {
 
 func boolPtr(v bool) *bool { return &v }
 
+func TestReassertActiveMutesSkipsRestrictedNonMember(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, dispatch)
+	testutil.EnableAntiad(t, bot, -100)
+	fake := bot.TG.(*testutil.FakeTG)
+	fake.Resp["getChatMember"] = memberJSON("restricted", boolPtr(true), 0, false)
+	saveJoinMute(bot, -100, 555, kindProfile, "资料", 0)
+
+	ReassertActiveMutes(bot.Shared)
+	if fake.CountCalls("getChatMember") != 1 || fake.CountCalls("restrictChatMember") != 0 {
+		t.Error("受限但已离群时应在首次核对后跳过，不再尝试禁言")
+	}
+}
+
 // TestReassertMuteAfterExternalUnmute：入群验证机器人验证通过后会把权限
 // 全量开回来，从而盖掉我们给的进群限制 —— 库里记录还在，
 // 人却已经能发言。这里盯 chat_member 更新，按剩余时长重新施加。

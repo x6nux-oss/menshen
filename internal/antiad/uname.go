@@ -231,11 +231,6 @@ func identifierRand(s string) randEval {
 	return e
 }
 
-// isRandomIdentifier 报告该串是否达到`无词形随机串`评分线。
-func isRandomIdentifier(s string) bool {
-	return identifierRand(s).Score >= unameRandomScore
-}
-
 // alphaRuns / digitRuns 取连续字母段 / 连续数字段。
 func alphaRuns(s string) []string {
 	return charRuns(s, func(c byte) bool { return c >= 'a' && c <= 'z' })

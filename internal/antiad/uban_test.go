@@ -13,6 +13,21 @@ const (
 	memberFree   = `{"ok":true,"result":{"status":"member"}}`
 )
 
+func TestUbanRestrictedNonMember(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, dispatch)
+	testutil.EnableAntiad(t, bot, -100)
+	fake := bot.TG.(*testutil.FakeTG)
+	fake.Resp["getChatMember"] = memberJSON("restricted", boolPtr(false), 0, false)
+
+	result := UbanEverywhere(bot.Shared, 777, 555)
+	if len(result.Unbanned) != 1 || fake.CountCalls("restrictChatMember") != 0 {
+		t.Errorf("不在群的受限用户应仅尝试解封：%+v", result)
+	}
+	if payload := fake.LastCall("unbanChatMember"); payload["only_if_banned"] != true {
+		t.Errorf("解封缺少 only_if_banned：%v", payload)
+	}
+}
+
 // TestUbanEverywhere：私聊 /uban 是全解 —— 撤名单、逐群按真实状态解封 /
 // 解禁言、清处罚记录与进群限制，但不加白名单（之后的发言照常判定）。
 // 没被限制的群不碰（权限全开对没被禁言的人等于提权到群默认之上）。

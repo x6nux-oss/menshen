@@ -123,7 +123,7 @@ func residualSweep(b *core.Bot, uid int64) residualResult {
 			continue
 		}
 		out.Checked++
-		if st.Status == "kicked" || st.Status == "restricted" && !st.Member {
+		if st.banned() {
 			// 已被请出群（restricted + is_member=false 也是被踢的状态）。
 			if ok, _ := callFirstOK(bots, "unbanChatMember", map[string]any{
 				"chat_id": id, "user_id": uid, "only_if_banned": true}); ok {
@@ -157,9 +157,13 @@ func residualSweep(b *core.Bot, uid int64) residualResult {
 // memberState 是复查关心的成员状态。
 type memberState struct {
 	Status string
-	Member bool // 是否还在群里（restricted 才有意义）
+	Member bool // 是否还在群里
 	Muted  bool // can_send_messages=false，即被禁言
 	Until  int64
+}
+
+func (st *memberState) banned() bool {
+	return st.Status == "kicked" || st.Status == "restricted" && !st.Member
 }
 
 // chatMemberState 用群里任一 bot 问一次成员状态；全失败返回 nil。
@@ -175,10 +179,17 @@ func chatMemberState(bots []*core.Bot, chatID, uid int64) *memberState {
 		if json.Unmarshal(raw, &resp) != nil || !resp.OK {
 			continue
 		}
-		st := &memberState{Status: resp.Result.Status, Member: true,
-			Until: resp.Result.UntilDate}
-		if resp.Result.CanSendMessages != nil && !*resp.Result.CanSendMessages {
-			st.Muted = true
+		status := resp.Result.Status
+		if !isMemberStatus(status) && status != "left" && status != "kicked" {
+			continue
+		}
+		st := &memberState{Status: status, Member: isMemberStatus(status), Until: resp.Result.UntilDate}
+		if status == "restricted" {
+			if resp.Result.IsMember == nil || *resp.Result.IsMember && resp.Result.CanSendMessages == nil {
+				continue
+			}
+			st.Member = *resp.Result.IsMember
+			st.Muted = st.Member && !*resp.Result.CanSendMessages
 		}
 		return st
 	}

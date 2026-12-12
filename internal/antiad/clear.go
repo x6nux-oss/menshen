@@ -23,11 +23,6 @@ import (
 // 点按钮挑目标群或全部群。范围与 /ban、/uban 对称 —— 主管理员 = 全部 bot
 // 的群，次管 = 自己名下 bot 的群。
 
-const clearUsage = "用法：群内直接发 <code>/clear</code>。\n" +
-	"把本群全部成员的判定史截到此刻：此前的留底不再进后续判定" +
-	"（最近上下文与 /check 复查），历史命中数归零。\n" +
-	"不解除任何限制，也不删留底与流水 —— 需要时仍可在面板上复查。"
-
 const clearDMCmdUsage = "用法：<code>/clear</code> 列出你能清理的群，" +
 	"点按钮选目标群或全部群；也可直接发 <code>/clear &lt;chat_id&gt;</code> " +
 	"或 <code>/clear all</code>。\n" +

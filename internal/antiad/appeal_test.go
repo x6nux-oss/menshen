@@ -56,6 +56,118 @@ func appealStatus(t *testing.T, b *core.Bot, uid int64) string {
 	return st
 }
 
+func TestAppealLiftFailureRemainsRetryable(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	appealAI(t, bot, false, "资料已改正")
+	saveJoinMute(bot, -100, 555, kindProfile, "资料", 0)
+	saveJoinMute(bot, -200, 555, kindProfile, "资料", 0)
+	fake.Resp["getChatMember"] = memberMuted
+	fake.RespFunc = func(method string, payload map[string]any) (string, bool) {
+		if method == "getChatMember" && payload["chat_id"] == float64(-200) {
+			return memberKicked, true
+		}
+		return "", false
+	}
+	submitAppeal(bot, 555, "资料已改正，请复核")
+	waitIdle(t, bot)
+
+	appeal, found := openAppeal(bot.Store, bot.BotID(), 555)
+	if !found || appeal.Status != "noweb" {
+		t.Fatalf("解除失败应保留待人工处理的申诉单，得到 %q", appealStatus(t, bot, 555))
+	}
+	for _, call := range fake.Calls("sendMessage") {
+		if strings.Contains(fmt.Sprint(call["text"]), "已解除") {
+			t.Errorf("部分失败不应报全部解除：%v", call)
+		}
+	}
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err == nil {
+		t.Error("仍被封禁时，管理员重试不应报成功")
+	}
+	if unmuteCount(fake) != 1 || fake.CountCalls("unbanChatMember") != 0 {
+		t.Fatal("不应重复恢复权限或解除额外封禁")
+	}
+	fake.RespFunc = nil
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if appealStatus(t, bot, 555) != "lifted" || unmuteCount(fake) != 2 ||
+		fake.LastCall("restrictChatMember")["chat_id"] != float64(-200) {
+		t.Error("管理员应只重试仍有限制的群，全部成功才结案")
+	}
+}
+
+func TestAppealLiftSameChatPrefersBan(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	fake.Resp["getChatMember"] = memberKicked
+	saveJoinMute(bot, -100, 555, kindProfile, "资料", 88)
+	for _, action := range []string{"banned", "deleted_banned", "muted"} {
+		logAd(bot, testutil.GroupMsg(-100, 555, 7, "广告"), adVerdict{IsAd: true, Decider: "llm"}, action, "")
+	}
+	appeal, err := createAppeal(bot, 555, "noweb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.Resp["unbanChatMember"] = `{"ok":false,"description":"not enough rights"}`
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err == nil || appealStatus(t, bot, 555) != "noweb" {
+		t.Fatal("解封失败不应结案")
+	}
+	if len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 4 || fake.CountCalls("deleteMessage") != 0 {
+		t.Fatal("解封失败应保留全部处罚记录与通知")
+	}
+	delete(fake.Resp, "unbanChatMember")
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if fake.CountCalls("unbanChatMember") != 2 || fake.LastCall("unbanChatMember")["only_if_banned"] != true ||
+		fake.CountCalls("restrictChatMember") != 0 {
+		t.Error("每次尝试应只执行一次带 only_if_banned 的解封")
+	}
+	if appealStatus(t, bot, 555) != "lifted" || len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 0 ||
+		fake.LastCall("deleteMessage")["message_id"] != float64(88) {
+		t.Error("解封成功后应清理同群处罚、撤回通知并结案")
+	}
+}
+
+func TestAppealLiftMixedChatUsesCurrentState(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	saveJoinMute(bot, -100, 555, kindProfile, "资料", 0)
+	logAd(bot, testutil.GroupMsg(-100, 555, 7, "广告"), adVerdict{IsAd: true, Decider: "llm"}, "banned", "")
+	appeal, err := createAppeal(bot, 555, "noweb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.Resp["getChatMember"] = `{"ok":false}`
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err == nil || len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 2 {
+		t.Fatal("成员状态未知时应保留两条限制")
+	}
+	fake.Resp["getChatMember"] = memberMuted
+	if err := AdminLiftAppeal(bot, appeal.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if fake.CountCalls("unbanChatMember") != 0 || unmuteCount(fake) != 1 ||
+		len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 0 {
+		t.Error("当前只有禁言时应仅解除禁言并清理同群旧处罚")
+	}
+}
+
+func TestAppealRequiresExplicitVerdict(t *testing.T) {
+	for _, content := range []string{`{}`, `{"uphold":null}`} {
+		t.Run(content, func(t *testing.T) {
+			bot, fake := testutil.NewTestBot(t, 1)
+			fakeAI(t, bot, func(writer http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(writer, `{"choices":[{"message":{"content":%q}}]}`, content)
+			})
+			saveJoinMute(bot, -100, 555, kindProfile, "资料", 0)
+			submitAppeal(bot, 555, "资料已改正，请复核")
+			waitIdle(t, bot)
+			appeal, found := openAppeal(bot.Store, bot.BotID(), 555)
+			if !found || appeal.AIResult != "error" || fake.CountCalls("restrictChatMember") != 0 {
+				t.Error("未明确给出 uphold 不应自动撤销处罚")
+			}
+		})
+	}
+}
+
 // TestAppealEntryAcceptsLogPayload：群内告警的按钮带的是 start=log<记录号>
 // —— 管理员点进记录卡片，普通用户进申诉入口。非管理员的这条 payload 必须
 // 被申诉入口接管，而不是被当成陌生参数放回去。

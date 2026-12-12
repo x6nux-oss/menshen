@@ -161,7 +161,24 @@ func handleGroupRedeem(b *core.Bot, conf store.BotChat, m *tg.Message) bool {
 		fmt.Sprintf("⏳ 正在解封 %s……", userLink(ap.UserID)), nil)
 	scheduleAlertCleanup(b, conf.ChatID, progress, ttl)
 
-	redeemInChat(b, ap, conf.ChatID, m.From.ID)
+	finish := func(text string) {
+		if progress != 0 {
+			b.EditNoPreview(conf.ChatID, progress, text, nil)
+			scheduleAlertCleanup(b, conf.ChatID, progress, ttl)
+		} else {
+			reply(text)
+		}
+	}
+	if ok, desc := liftAppealChat(b, conf.ChatID, ap.UserID, true, true); !ok {
+		slog.Warn("申诉：群内兑换解除失败", "chat", conf.ChatID, "uid", ap.UserID, "err", desc)
+		finish("解除限制失败，解禁码未使用。请检查机器人权限后重试。")
+		return true
+	}
+	if err := recordRedeems(b, ap, m.From.ID, []int64{conf.ChatID}); err != nil {
+		slog.Error("申诉：群内兑换记录失败", "appeal", ap.ID, "err", err)
+		finish("兑换记录写入失败，请重试。")
+		return true
+	}
 	if err := b.Cache.Reload(); err != nil {
 		slog.Error("申诉：群内兑换后刷新快照失败", "err", err)
 	}
@@ -175,15 +192,7 @@ func handleGroupRedeem(b *core.Bot, conf store.BotChat, m *tg.Message) bool {
 	// 成功解除即清掉申诉退避计数：下次再被限制时从头开始等。
 	unbanGateClear(b.Shared, ap.UserID)
 
-	final := fmt.Sprintf("✅ %s 已解除限制，24 小时内不受反广告检查。",
-		userLink(ap.UserID))
-	if progress != 0 {
-		b.EditNoPreview(conf.ChatID, progress, final, nil)
-		// 从完成时刻重新计时，进度条不会刚变成结果就被撤走。
-		scheduleAlertCleanup(b, conf.ChatID, progress, ttl)
-	} else {
-		groupNotice(b, conf.ChatID, final, nil, ttl)
-	}
+	finish(fmt.Sprintf("✅ %s 已解除限制，24 小时内不受反广告检查。", userLink(ap.UserID)))
 	sendWhitelistNotice(b, ap.UserID)
 	slog.Info("申诉：解禁码在群内兑换", "appeal", ap.ID,
 		"chat", conf.ChatID, "by", m.From.ID)
@@ -353,70 +362,49 @@ func appendRedeemSummary(sb *strings.Builder, b *core.Bot, appealID int64) {
 	}
 }
 
-// redeemInChat 在一个群里执行兑换动作（范围只限本群）。
-func redeemInChat(b *core.Bot, ap appealRec, chatID, byUID int64) {
-	// 1) 恢复权限：全部权限置 true，对没被禁言的人没有任何影响。
-	NoteLifted(b.Shared, chatID, ap.UserID)
-	if ok, desc := Unmute(b, chatID, ap.UserID); !ok {
-		slog.Warn("申诉：兑换时解除禁言失败", "chat", chatID,
-			"uid", ap.UserID, "err", desc)
+// 任一兑换记录都会使 /start 结案。所有群解除成功后再一起写入，chatID=0 表示私聊兑换。
+func recordRedeems(b *core.Bot, ap appealRec, byUID int64, chats []int64) error {
+	tx, err := b.Store.Write.Begin()
+	if err != nil {
+		return err
 	}
-	// 1.1) 记录上是封禁的还要解封：只发权限全开不会把人放回群里。
-	// only_if_banned 是必须的——对没被封的人解封等于把他踢出去。
-	b.CallOK("unbanChatMember", map[string]any{
-		"chat_id": chatID, "user_id": ap.UserID, "only_if_banned": true})
-	// 永久禁言不会自己到期：解除后必须落标记，否则申诉入口会一直把
-	// 这个人列为仍在限制中。
-	MarkPenaltiesLifted(b, chatID, ap.UserID)
-	// 2) 冷判定的限制记录与群通知。
-	if rec, ok := loadJoinMute(b.Store, chatID, ap.UserID); ok {
-		dropJoinMute(b, chatID, ap.UserID)
-		if rec.NoticeMsg != 0 {
-			b.TG.Call("deleteMessage", map[string]any{
-				"chat_id": chatID, "message_id": rec.NoticeMsg})
+	defer tx.Rollback()
+	now := time.Now()
+	for _, chatID := range chats {
+		botID := ap.BotID
+		if chatID == 0 && b.IsMain(byUID) {
+			botID = 0
+		}
+		if _, err := tx.Exec(upsertWhitelist, botID, chatID, ap.UserID, now.Add(24*time.Hour).Unix(),
+			"appeal", byUID, now.Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO appeal_redeems
+			(appeal_id,chat_id,by_uid,at) VALUES (?,?,?,?)`, ap.ID, chatID, byUID, now.Unix()); err != nil {
+			return err
 		}
 	}
-	// 3) 联合封禁名单里的人：本群解封。名单本身不动（那是全平台的决定）。
-	if _, ok := b.Cache.Snap().Gban[ap.UserID]; ok {
-		b.CallOK("unbanChatMember", map[string]any{
-			"chat_id": chatID, "user_id": ap.UserID, "only_if_banned": true})
-	}
-	// 4) 白名单 24 小时。只写库不刷快照：一次兑换可能覆盖很多群，
-	// 调用方在整轮结束后统一刷一次。
-	writeWhitelistQuiet(b.Shared, ap.BotID, chatID, ap.UserID, 24*time.Hour, "appeal", byUID)
-	// 5) 兑换记录：主键保证每个群只兑换一次。
-	b.Store.Write.Exec(`INSERT OR IGNORE INTO appeal_redeems
-		(appeal_id,chat_id,by_uid,at) VALUES (?,?,?,?)`,
-		ap.ID, chatID, byUID, time.Now().Unix())
+	return tx.Commit()
 }
+
+const upsertWhitelist = `INSERT INTO ad_whitelist
+	(bot_id,chat_id,user_id,expires_at,source,by_uid,created_at)
+	VALUES (?,?,?,?,?,?,?)
+	ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
+	  expires_at=excluded.expires_at, source=excluded.source,
+	  by_uid=excluded.by_uid, created_at=excluded.created_at`
 
 // writeWhitelist 写一条白名单并刷新快照。
 func writeWhitelist(sh *core.Shared, botID, chatID, uid int64,
 	ttl time.Duration, source string, byUID int64) error {
-
-	if err := writeWhitelistQuiet(sh, botID, chatID, uid, ttl, source, byUID); err != nil {
-		return err
-	}
-	return sh.Cache.Reload()
-}
-
-// writeWhitelistQuiet 只写库、不刷新快照。给一次操作要写多条的调用方用：
-// 逐条刷新会在兑换这类循环里重建 N 次全量快照，调用方最后刷一次即可。
-func writeWhitelistQuiet(sh *core.Shared, botID, chatID, uid int64,
-	ttl time.Duration, source string, byUID int64) error {
-
 	expires := int64(0)
 	if ttl > 0 {
 		expires = time.Now().Add(ttl).Unix()
 	}
-	_, err := sh.Store.Write.Exec(`INSERT INTO ad_whitelist
-		(bot_id,chat_id,user_id,expires_at,source,by_uid,created_at)
-		VALUES (?,?,?,?,?,?,?)
-		ON CONFLICT(bot_id,chat_id,user_id) DO UPDATE SET
-		  expires_at=excluded.expires_at, source=excluded.source,
-		  by_uid=excluded.by_uid, created_at=excluded.created_at`,
-		botID, chatID, uid, expires, source, byUID, time.Now().Unix())
-	return err
+	if _, err := sh.Store.Write.Exec(upsertWhitelist, botID, chatID, uid, expires, source, byUID, time.Now().Unix()); err != nil {
+		return err
+	}
+	return sh.Cache.Reload()
 }
 
 // AddWhitelist 是 writeWhitelist 的导出版，供面板与 Mini App 写白名单
@@ -475,8 +463,8 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	}
 
 	scopeChats := userChats(b.Store, ap.UserID)
-	okCount, failCount := 0, 0
 	var failNotes []string
+	var redeemedChats []int64
 
 	// 该 bot 的实例不在运行时仍然要处理数据，只是发不了私聊。
 	appealBot := botFor(b.Shared, ap.BotID)
@@ -492,22 +480,27 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 			if !scopeChats[c.ChatID] {
 				continue
 			}
-			if b.Reg == nil {
-				failCount++
+			inst := b
+			if rec.BotID != b.BotID() {
+				inst = botFor(b.Shared, rec.BotID)
+			}
+			if inst == nil {
 				failNotes = append(failNotes, fmt.Sprintf(
 					"群 %s：bot 未在运行", chatRef(snap, c.ChatID)))
 				continue
 			}
-			inst, live := b.Reg.LookupID(rec.BotID)
-			if !live {
-				failCount++
-				failNotes = append(failNotes, fmt.Sprintf(
-					"群 %s：bot 未在运行", chatRef(snap, c.ChatID)))
+			if ok, desc := liftAppealChat(inst, c.ChatID, ap.UserID, true, true); !ok {
+				failNotes = append(failNotes, fmt.Sprintf("群 %s：%s",
+					chatRef(snap, c.ChatID), html.EscapeString(desc)))
 				continue
 			}
-			redeemInChat(inst, ap, c.ChatID, uid)
-			okCount++
+			redeemedChats = append(redeemedChats, c.ChatID)
 		}
+	}
+	if len(failNotes) > 0 {
+		b.Send(dmChat, fmt.Sprintf("解禁码兑换未完成，成功 %d 个群，失败 %d 个。解禁码未使用，排除故障后可重试。\n%s",
+			len(redeemedChats), len(failNotes), strings.Join(failNotes, "\n")), nil)
+		return
 	}
 
 	// 联合封禁：全局名单只有主管理员能解（那是全平台的决定）；专属组的
@@ -516,7 +509,10 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	gbanNote := "联合封禁名单未动（那是全平台的决定）"
 	if isMain {
 		if _, inList := snap.Gban[ap.UserID]; inList {
-			LiftGban(b.Shared, ap.UserID)
+			if err := LiftGban(b.Shared, ap.UserID); err != nil {
+				b.Send(dmChat, "全平台联合封禁解除失败，请检查日志后重试。解禁码未使用。", nil)
+				return
+			}
 			gbanNote = "已解除联合封禁（全平台）"
 		} else {
 			gbanNote = "此人不在联合封禁名单里"
@@ -526,7 +522,9 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 		if _, inList := snap.GbanOwnBans[rec.OwnerID][ap.UserID]; inList &&
 			(isMain || uid == rec.OwnerID) {
 			if err := GbanOwnRemoveBan(b.Shared, rec.OwnerID, ap.UserID); err != nil {
-				failNotes = append(failNotes, "专属联合封禁解除失败："+err.Error())
+				slog.Warn("申诉：专属联合封禁解除失败", "appeal", ap.ID, "err", err)
+				b.Send(dmChat, "专属联合封禁解除失败，请检查日志后重试。解禁码未使用。", nil)
+				return
 			} else if isMain {
 				gbanNote += "；已解除专属联合封禁"
 			} else {
@@ -535,40 +533,28 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 		}
 	}
 
-	// 白名单：主管理员写全平台，归属人写该 bot 名下所有群。逐群的白名单行
-	// 已经在 redeemInChat 里写完（不刷快照），这里补上最后一条并统一刷新。
-	wBot, wChat := ap.BotID, int64(0)
-	if isMain {
-		wBot, wChat = 0, 0
-	}
-	if err := writeWhitelistQuiet(b.Shared, wBot, wChat, ap.UserID,
-		24*time.Hour, "appeal", uid); err != nil {
-		failNotes = append(failNotes, "白名单写入失败："+err.Error())
+	if err := recordRedeems(b, ap, uid, append(redeemedChats, 0)); err != nil {
+		slog.Error("申诉：私聊兑换记录失败", "appeal", ap.ID, "err", err)
+		b.Send(dmChat, "兑换记录写入失败，请重试。", nil)
+		return
 	}
 	if err := b.Cache.Reload(); err != nil {
 		slog.Error("申诉：兑换后刷新快照失败", "err", err)
 	}
-
 	updateAppeal(b.Shared, ap.ID, `status='redeemed'`)
-	// 成功解除即清掉申诉退避计数：下次再被限制时从头开始等。
 	unbanGateClear(b.Shared, ap.UserID)
-	b.Store.Write.Exec(`INSERT OR REPLACE INTO appeal_redeems
-		(appeal_id,chat_id,by_uid,at) VALUES (?,0,?,?)`, ap.ID, uid, now)
 
 	receipt := fmt.Sprintf("🎟 <b>解禁码已兑换</b>\n\n"+
-		"申诉人：%s\n解除范围：%s\n成功 %d 个群，失败 %d 个\n%s",
+		"申诉人：%s\n解除范围：%s\n成功 %d 个群\n%s",
 		userLink(ap.UserID), map[bool]string{true: "全平台", false: "本 bot 名下所有群"}[isMain],
-		okCount, failCount, gbanNote)
-	if len(failNotes) > 0 {
-		receipt += "\n\n失败明细：\n" + strings.Join(failNotes, "\n")
-	}
+		len(redeemedChats), gbanNote)
 	b.Send(dmChat, receipt, nil)
 
 	appealBot.Send(ap.UserID, "✅ 群管理员已兑换你的解禁码：\n\n"+
 		"接下来 24 小时内你不受反广告检查。请在此期间修改资料里的推广内容、"+
 		"停止发广告；期满后恢复正常检查，再次命中照常处理。", nil)
 	slog.Info("申诉：解禁码私聊兑换", "appeal", ap.ID, "by", uid,
-		"全平台", isMain, "群数", okCount, "失败", failCount)
+		"全平台", isMain, "群数", len(redeemedChats))
 }
 
 // userChats 返回此人在 group_members 里出现过的群集合。

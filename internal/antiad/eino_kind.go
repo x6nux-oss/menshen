@@ -706,7 +706,7 @@ func anthropicReply(raw []byte) ([]byte, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("Anthropic 响应无法解析: %w", err)
+		return nil, fmt.Errorf("无法解析 Anthropic 响应: %w", err)
 	}
 	if r.Error != nil && r.Error.Message != "" {
 		return nil, fmt.Errorf("上游返回错误: %s", r.Error.Message)
@@ -771,7 +771,7 @@ func geminiReply(raw []byte) ([]byte, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("Gemini 响应无法解析: %w", err)
+		return nil, fmt.Errorf("无法解析 Gemini 响应: %w", err)
 	}
 	if r.Error != nil && r.Error.Message != "" {
 		return nil, fmt.Errorf("上游返回错误: %s", r.Error.Message)
@@ -800,7 +800,7 @@ func geminiReply(raw []byte) ([]byte, error) {
 	}
 	if text.Len() == 0 && len(calls) == 0 && r.PromptFeedback != nil &&
 		r.PromptFeedback.BlockReason != "" {
-		return nil, fmt.Errorf("Gemini 拒答: %s", r.PromptFeedback.BlockReason)
+		return nil, fmt.Errorf("模型 Gemini 拒答: %s", r.PromptFeedback.BlockReason)
 	}
 	finish := "stop"
 	switch {

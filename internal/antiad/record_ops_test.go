@@ -9,6 +9,32 @@ import (
 	"menshen/internal/tg"
 )
 
+func TestLiftMutePreservesBansAndUnknownState(t *testing.T) {
+	for name, response := range map[string]string{
+		"已封禁":     memberKicked,
+		"受限且不在群":  memberJSON("restricted", boolPtr(false), 0, false),
+		"成员查询失败":  `{"ok":false,"description":"server error"}`,
+		"成员响应缺状态": `{"ok":true,"result":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			bot, fake := testutil.NewTestBot(t, 1)
+			fake.Resp["getChatMember"] = response
+			saveJoinMute(bot, -100, 555, kindProfile, "资料", 11)
+			logAd(bot, testutil.GroupMsg(-100, 555, 9, "广告"), adVerdict{IsAd: true}, "muted", "")
+
+			if ok, desc := LiftMute(bot, -100, 555); ok || desc == "" {
+				t.Errorf("不应报解除成功：ok=%v desc=%q", ok, desc)
+			}
+			if fake.CountCalls("restrictChatMember")+fake.CountCalls("unbanChatMember") != 0 {
+				t.Error("解禁言不应改变封禁状态")
+			}
+			if _, found := loadJoinMute(bot.Store, -100, 555); !found || !formalMessageMuteActive(bot, -100, 555) {
+				t.Error("未解除时不应清除进群限制或标记处罚流水已解除")
+			}
+		})
+	}
+}
+
 // TestManualMarkByRecordDropsProfileOK：配置台的标记广告与群内 /banad 是
 // 同一个语义，人工结论落地后先前的资料放行必须一起作废 —— 否则这份放行还能
 // 继续挡后续判定的资料一路，等于人工结论被一份过期的自动放行架空。演练群

@@ -168,6 +168,97 @@ func TestAdminLiftGban(t *testing.T) {
 	}
 }
 
+func TestAdminLiftGbanRemoveFailureNotReported(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, nil)
+	sh := bot.Shared
+	fake := bot.TG.(*testutil.FakeTG)
+	testutil.EnableAntiad(t, bot, -100)
+	if err := GbanAdd(sh, 555, "全局", -100, testutil.TestBotID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sh.Store.Write.Exec(`CREATE TRIGGER block_gban_delete
+		BEFORE DELETE ON gban BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := AdminLiftGban(sh, 777, 555); got != "" {
+		t.Errorf("删除名单失败不应报告已解除，得到 %q", got)
+	}
+	appeal, err := createAppeal(bot, 555, "noweb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AdminLiftAppeal(bot, appeal.ID, 777); err == nil || appealStatus(t, bot, 555) != "noweb" {
+		t.Fatal("移出名单失败不应将申诉结案")
+	}
+	if _, found := sh.Cache.Snap().Gban[555]; !found {
+		t.Error("删除失败时名单应保留")
+	}
+	if fake.CountCalls("unbanChatMember") != 0 {
+		t.Error("名单未撤掉时不应先解封，避免形成部分解除")
+	}
+	if _, err := sh.Store.Write.Exec(`DROP TRIGGER block_gban_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdminLiftAppeal(bot, appeal.ID, 777); err != nil || appealStatus(t, bot, 555) != "lifted" {
+		t.Fatalf("移除故障后应能重试结案：%v", err)
+	}
+}
+
+func TestAppealReportsGbanTelegramFailure(t *testing.T) {
+	for _, method := range []string{"unbanChatMember", "restrictChatMember"} {
+		t.Run(method, func(t *testing.T) {
+			_, bot := testutil.NewTestRegistry(t, nil)
+			fake := bot.TG.(*testutil.FakeTG)
+			testutil.EnableAntiad(t, bot, -100)
+			fake.Resp["getChatMember"] = memberMuted
+			fake.Resp[method] = `{"ok":false,"description":"not enough rights"}`
+			if err := GbanAdd(bot.Shared, 555, "全局", -100, bot.BotID()); err != nil {
+				t.Fatal(err)
+			}
+			if method == "restrictChatMember" {
+				gbanLogAction(bot, -100, 555, "mute")
+			}
+			appeal, err := createAppeal(bot, 555, "noweb")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := AdminLiftAppeal(bot, appeal.ID, 777); err == nil || appealStatus(t, bot, 555) != "noweb" {
+				t.Fatal("群内解除失败时申诉不应结案")
+			}
+			if method == "restrictChatMember" && countRows(t, bot, `SELECT COUNT(*) FROM antiad_log
+				WHERE user_id=555 AND action='gban_muted' AND lifted_at=0`) != 1 {
+				t.Error("解禁言失败应保留未解除流水")
+			}
+		})
+	}
+}
+
+func TestLiftGbanPartialFailureKeepsUnresolvedLogs(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, nil)
+	fake := bot.TG.(*testutil.FakeTG)
+	for _, chatID := range []int64{-100, -200} {
+		testutil.EnableAntiad(t, bot, chatID)
+		gbanLogAction(bot, chatID, 555, "ban")
+	}
+	if err := GbanAdd(bot.Shared, 555, "全局", -100, bot.BotID()); err != nil {
+		t.Fatal(err)
+	}
+	fake.RespFunc = func(method string, payload map[string]any) (string, bool) {
+		if method == "unbanChatMember" && payload["chat_id"] == float64(-200) {
+			return `{"ok":false,"description":"not enough rights"}`, true
+		}
+		return "", false
+	}
+	if err := LiftGban(bot.Shared, 555); err == nil {
+		t.Fatal("部分群解封失败时不应报全部成功")
+	}
+	if countRows(t, bot, `SELECT COUNT(*) FROM antiad_log WHERE action='gban_banned' AND
+		((chat_id=-100 AND lifted_at>0) OR (chat_id=-200 AND lifted_at=0))`) != 2 {
+		t.Error("只有成功群的封禁流水应标记已解除")
+	}
+}
+
 // TestGbanNeedsHardEvidence：联合封禁会把用户从所有接入群移出，必须有一条
 // 独立于档位的证据线。按模型结论定档时置信度不参与档位，低置信度的误报
 // 不得据此写入名单。

@@ -127,6 +127,132 @@ func TestGroupRedeemOnlyForPrivileged(t *testing.T) {
 	}
 }
 
+func TestRedeemFailureCanRetry(t *testing.T) {
+	for _, scenario := range []struct {
+		name, failedMethod, status string
+		direct                     bool
+	}{
+		{"群内查询失败", "getChatMember", memberMuted, false},
+		{"群内解封失败", "unbanChatMember", memberKicked, false},
+		{"私聊查询失败", "getChatMember", memberMuted, true},
+		{"私聊解除禁言失败", "restrictChatMember", memberMuted, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			_, bot := testutil.NewTestRegistry(t, dispatch)
+			fake := bot.TG.(*testutil.FakeTG)
+			testutil.EnableAntiad(t, bot, -100)
+			const code = "MSU-7K2Q-9XFM"
+			appealID := insertCodedAppeal(t, bot, 555, code, time.Now().Add(time.Hour).Unix())
+			touchMember(bot, -100, 555, time.Now().Unix())
+			saveJoinMute(bot, -100, 555, kindProfile, "资料", 88)
+			logAd(bot, testutil.GroupMsg(-100, 555, 7, "广告"), adVerdict{IsAd: true}, "muted", "")
+			failState := scenario.failedMethod == "getChatMember"
+			fake.RespFunc = func(method string, payload map[string]any) (string, bool) {
+				if method != "getChatMember" {
+					return "", false
+				}
+				if uid, _ := payload["user_id"].(float64); uid == 777 {
+					return `{"ok":true,"result":{"status":"administrator"}}`, true
+				}
+				if failState {
+					return `{"ok":false,"description":"Bad Request: CHAT_ADMIN_REQUIRED"}`, true
+				}
+				return scenario.status, true
+			}
+			if !failState {
+				fake.Err[scenario.failedMethod] = adminRequiredErr()
+			}
+			redeem := func(messageID int64) {
+				if scenario.direct {
+					HandleDirectRedeem(bot, &tg.Message{MessageID: messageID, From: &tg.TGUser{ID: 777},
+						Chat: &tg.Chat{ID: 777, Type: "private"}}, code)
+				} else {
+					HandleGroupMessage(bot, testutil.GroupMsg(-100, 777, messageID, code))
+				}
+			}
+			redeem(900)
+			if fake.CountCalls(scenario.failedMethod) == 0 {
+				t.Fatalf("未触发 %s", scenario.failedMethod)
+			}
+			if scenario.failedMethod != "unbanChatMember" && fake.CountCalls("unbanChatMember") != 0 {
+				t.Error("解除禁言失败后不应调用解封")
+			}
+			if appealStatus(t, bot, 555) != "code" || len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 2 ||
+				countRows(t, bot, `SELECT COUNT(*) FROM appeal_redeems WHERE appeal_id=?`, appealID) != 0 ||
+				countRows(t, bot, `SELECT COUNT(*) FROM ad_whitelist WHERE user_id=555`) != 0 {
+				t.Fatal("失败后应保留解禁码和两项处罚，不得写白名单或兑换记录")
+			}
+			method := "editMessageText"
+			if scenario.direct {
+				method = "sendMessage"
+			}
+			if text := fmt.Sprint(fake.LastCall(method)["text"]); !strings.Contains(text, "重试") {
+				t.Fatalf("失败后应提示重试，得到 %q", text)
+			}
+			delete(fake.Err, scenario.failedMethod)
+			failState = false
+			redeem(901)
+			if appealStatus(t, bot, 555) != "redeemed" || len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 0 ||
+				countRows(t, bot, `SELECT COUNT(*) FROM appeal_redeems WHERE appeal_id=?`, appealID) == 0 ||
+				countRows(t, bot, `SELECT COUNT(*) FROM ad_whitelist WHERE user_id=555`) == 0 {
+				t.Error("重试成功后应解除限制、写入白名单和兑换记录并结案")
+			}
+		})
+	}
+}
+
+func TestDirectRedeemPartialFailureKeepsCode(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, dispatch)
+	fake := bot.TG.(*testutil.FakeTG)
+	testutil.EnableAntiad(t, bot, -100)
+	testutil.EnableAntiad(t, bot, -200)
+	const code = "MSU-7K2Q-9XFM"
+	appealID := insertCodedAppeal(t, bot, 555, code, time.Now().Add(time.Hour).Unix())
+	for _, chatID := range []int64{-100, -200} {
+		touchMember(bot, chatID, 555, time.Now().Unix())
+		saveJoinMute(bot, chatID, 555, kindProfile, "资料", 0)
+	}
+	failRestrict := true
+	fake.RespFunc = func(method string, payload map[string]any) (string, bool) {
+		switch method {
+		case "getChatMember":
+			return memberMuted, true
+		case "restrictChatMember":
+			if failRestrict && payload["chat_id"] == float64(-200) {
+				return `{"ok":false,"description":"CHAT_ADMIN_REQUIRED"}`, true
+			}
+		}
+		return "", false
+	}
+	redeem := func() {
+		HandleDirectRedeem(bot, &tg.Message{MessageID: 1, From: &tg.TGUser{ID: 777},
+			Chat: &tg.Chat{ID: 777, Type: "private"}}, code)
+	}
+
+	redeem()
+	if appealStatus(t, bot, 555) != "code" ||
+		countRows(t, bot, `SELECT COUNT(*) FROM appeal_redeems WHERE appeal_id=?`, appealID) != 0 ||
+		countRows(t, bot, `SELECT COUNT(*) FROM ad_whitelist WHERE user_id=555`) != 0 {
+		t.Fatal("部分群失败时不得结案、写白名单或兑换记录")
+	}
+	if len(effectivePenalties(bot.Shared, bot.BotID(), 555)) == 0 {
+		t.Fatal("失败群应保留限制记录")
+	}
+
+	failRestrict = false
+	redeem()
+	if appealStatus(t, bot, 555) != "redeemed" ||
+		len(effectivePenalties(bot.Shared, bot.BotID(), 555)) != 0 {
+		t.Error("全部成功后应结案并解除剩余限制")
+	}
+	for _, chatID := range []int64{-100, -200, 0} {
+		if n := countRows(t, bot, `SELECT COUNT(*) FROM ad_whitelist
+			WHERE user_id=555 AND chat_id=?`, chatID); n != 1 {
+			t.Errorf("群 %d 应写白名单，实际 %d", chatID, n)
+		}
+	}
+}
+
 // TestGroupRedeemClosesAppealWhenNothingRemains：兑换后此人名下再无生效
 // 限制时，单子结案为 redeemed，旧码随之作废 —— 别让结了案的事还占着未结
 // 入口，之后 /start 重发旧码、或拿旧码继续兑换绕过复判。
@@ -475,7 +601,7 @@ func TestDirectRedeemScopes(t *testing.T) {
 
 	var wBot, wChat int64
 	if err := b.Store.Read.QueryRow(`SELECT bot_id,chat_id FROM ad_whitelist
-		WHERE user_id=555`).Scan(&wBot, &wChat); err != nil {
+		WHERE user_id=555 AND chat_id=0`).Scan(&wBot, &wChat); err != nil {
 		t.Fatalf("归属人兑换应写白名单: %v", err)
 	}
 	if wBot != b.BotID() || wChat != 0 {
@@ -500,7 +626,7 @@ func TestDirectRedeemScopes(t *testing.T) {
 
 	var wBot2, wChat2 int64
 	if err := b.Store.Read.QueryRow(`SELECT bot_id,chat_id FROM ad_whitelist
-		WHERE user_id=555`).Scan(&wBot2, &wChat2); err != nil {
+		WHERE user_id=555 AND chat_id=0 AND bot_id=0`).Scan(&wBot2, &wChat2); err != nil {
 		t.Fatal(err)
 	}
 	if wBot2 != 0 || wChat2 != 0 {
