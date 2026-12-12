@@ -74,7 +74,7 @@ const MASTER_TOGGLES: { key: string; label: string; hint: string }[] = [
   {
     key: 'antiad_rule_review_auto',
     label: 'AI 规则自动审查与合并',
-    hint: '每天最多一轮，使用规则发现模型，仅改动已托管的规则',
+    hint: '每天最多一轮，由同一个 Agent 审查和合并已托管的规则',
   },
 ]
 

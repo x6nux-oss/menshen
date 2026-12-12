@@ -19,7 +19,7 @@ const MASTER_TOGGLES: { key: string; label: string; hint: string }[] = [
   { key: 'gban_enabled', label: '联合封禁', hint: '关闭后联封名单不生效。' },
   { key: 'alert_copy_main', label: '私聊告警抄送', hint: '把命中与失败告警发给全部主管理员。' },
   { key: 'antiad_rule_auto', label: '规则发现自动运行', hint: '每小时最多自动跑一轮，只在新广告未被覆盖时才启动。' },
-  { key: 'antiad_rule_review_auto', label: 'AI 规则自动审查与合并', hint: '每天最多一轮，使用规则发现模型，仅改动已托管的规则。' },
+  { key: 'antiad_rule_review_auto', label: 'AI 规则自动审查与合并', hint: '每天最多一轮，由同一个 Agent 审查和合并已托管的规则。' },
   { key: 'captcha_demo', label: '人机验证测试台', hint: '在「我的」露出测试台入口。' },
 ]
 

@@ -1,7 +1,6 @@
 package antiad
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,17 +21,47 @@ func managedRule(t *testing.T, bot *core.Bot, pattern string) int64 {
 	return id
 }
 
+func reviewReply(step int32, merges, disabled []any) string {
+	if step == 1 {
+		return oaToolCallReply("read", "review_rules", map[string]any{})
+	}
+	if step == 2 {
+		return oaToolCallReply("submit", "submit_review", map[string]any{
+			"batch": 1, "merge": merges, "disable": disabled,
+		})
+	}
+	return oaTextReply("本轮结束。")
+}
+
 func TestRuleReviewAndMerge(t *testing.T) {
 	const merged = `办理贷款(?:加微信|私聊)`
 	var requests atomic.Int32
 	bot := ruleAgentTestBot(t, func(writer http.ResponseWriter, request *http.Request) {
-		requests.Add(1)
+		step := requests.Add(1)
 		raw, _ := io.ReadAll(request.Body)
-		if !strings.Contains(string(raw), "办理贷款加微信") || !strings.Contains(string(raw), "办理贷款私聊") || strings.Contains(string(raw), "人工保留") {
+		body := string(raw)
+		if !strings.Contains(body, "review_rules") || !strings.Contains(body, "test_merge") || !strings.Contains(body, "submit_review") || strings.Contains(body, "create_rule") {
+			t.Error("同一个 Agent 必须同时有审查和合并工具，且不能创建规则")
+		}
+		if step > 1 && (!strings.Contains(body, "办理贷款加微信") || !strings.Contains(body, "办理贷款私聊") || strings.Contains(body, "人工保留")) {
 			t.Error("模型应同时看到待合并的旧正则，不应收到未托管的规则")
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		writer.Write([]byte(oaTextReply(`{"merge":[{"ids":[1,2],"pattern":"` + merged + `","reason":"相同贷款话术"}],"disable":[{"id":3,"reason":"误伤正常聊天"}]}`)))
+		if step == 2 {
+			writer.Write([]byte(oaToolCallReply("trial", "test_merge", map[string]any{
+				"ids": []int{1, 2}, "pattern": "办理贷款.*", "batch": 1,
+			})))
+			return
+		}
+		if step == 3 {
+			if !strings.Contains(body, "通配范围过宽") {
+				t.Error("同一 Agent 必须拿到试合并的拒绝原因")
+			}
+			step = 2
+		}
+		writer.Write([]byte(reviewReply(step,
+			[]any{map[string]any{"ids": []int{1, 2}, "pattern": merged, "reason": "相同贷款话术"}},
+			[]any{map[string]any{"id": 3, "reason": "误伤正常聊天"}})))
 	})
 	managedRule(t, bot, "办理贷款加微信")
 	managedRule(t, bot, "办理贷款私聊")
@@ -61,8 +90,8 @@ func TestRuleReviewAndMerge(t *testing.T) {
 	}
 	AutoRuleReview(bot.Shared)
 	waitRuleAgentDone(t, 10*time.Second)
-	if requests.Load() != 1 {
-		t.Fatal("每天只审查一次，同一批的合并和审查共用一个请求")
+	if requests.Load() != 3 {
+		t.Fatalf("每天只启动一轮 Agent，本轮应有读取、试合并、联合提交三次请求，实际 %d 次", requests.Load())
 	}
 	if coveredByRule(bot.Cache.Snap().AdRules, "免费送礼") {
 		t.Fatal("审查停用的宽泛规则不应继续覆盖新广告")
@@ -70,9 +99,10 @@ func TestRuleReviewAndMerge(t *testing.T) {
 }
 
 func TestRuleReviewDetectsSparseFuzzyRule(t *testing.T) {
+	var calls atomic.Int32
 	bot := ruleAgentTestBot(t, func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
-		writer.Write([]byte(oaTextReply(`{"merge":[],"disable":[]}`)))
+		writer.Write([]byte(reviewReply(calls.Add(1), []any{}, []any{})))
 	})
 	managedRule(t, bot, "办理贷款加微信")
 	managedRule(t, bot, `^高薪招聘私聊$`)
@@ -102,10 +132,12 @@ func TestRuleReviewValidatesNewPattern(t *testing.T) {
 		{`^办理贷款加微信甲$|^办理贷款加微信乙$`, true},
 	} {
 		t.Run(sample.pattern, func(t *testing.T) {
-			pattern, _ := json.Marshal(sample.pattern)
+			var calls atomic.Int32
 			bot := ruleAgentTestBot(t, func(writer http.ResponseWriter, request *http.Request) {
 				writer.Header().Set("Content-Type", "application/json")
-				writer.Write([]byte(oaTextReply(`{"merge":[{"ids":[1,2],"pattern":` + string(pattern) + `,"reason":"精确合并"}],"disable":[]}`)))
+				writer.Write([]byte(reviewReply(calls.Add(1), []any{map[string]any{
+					"ids": []int{1, 2}, "pattern": sample.pattern, "reason": "精确合并",
+				}}, []any{})))
 			})
 			for _, text := range []string{first, second} {
 				managedRule(t, bot, exactRulePattern(text))

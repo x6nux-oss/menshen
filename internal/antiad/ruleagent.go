@@ -96,13 +96,6 @@ const (
 	ruleAgentListRulesMax = 100
 )
 
-// ruleAgentToolNames 是暴露给模型的工具名。两处要用：UnknownToolsHandler
-// 的可用清单提示，以及测试断言。
-var ruleAgentToolNames = []string{
-	"list_kinds", "list_banned", "read_record", "read_records",
-	"find", "test_rule", "list_rules", "list_uncovered", "create_rule",
-}
-
 // 规则发现不可用的错误。文案直接回给 Mini App，保持中文。
 var (
 	errRuleAgentRunning = errors.New("规则发现 Agent 已在运行，请等待本轮结束或先停止")
@@ -589,15 +582,32 @@ func runRuleDiscovery(ctx context.Context, sh *core.Shared, uid int64,
 
 	run := &ruleAgentRun{sh: sh, uid: uid, model: modelName, ctx: ctx,
 		targetLogID: opts.targetLogID, autoWatermark: opts.autoWatermark}
+	var tools []tool.BaseTool
+	var review *ruleReview
+	var rewrite react.MessageModifier
+	var err error
+	var system, kickoff string
 	if opts.review {
-		var err error
-		run.reviewSummary, err = reviewRules(ctx, sh, chat)
-		run.finish(err, nil)
-		return
+		review, err = newRuleReview(run)
+		if err != nil {
+			run.finish(err, nil)
+			return
+		}
+		if len(review.rules) == 0 {
+			run.reviewSummary = "没有已启用、未强制的 AI 托管规则。"
+			run.finish(nil, nil)
+			return
+		}
+		tools, err = review.tools()
+		rewrite = review.trimHistory
+		system = ruleReviewPrompt
+		kickoff = fmt.Sprintf("共 %d 条托管规则，请先调用 review_rules，逐批完成审查与合并。", len(review.rules))
+	} else {
+		tools, err = buildRuleAgentTools(sh, run)
+		system, kickoff = ruleAgentSystemPrompt, ruleAgentKickoff(sh, opts)
 	}
-	tools, err := buildRuleAgentTools(sh, run)
 	if err != nil {
-		run.finish(nil, fmt.Errorf("构建规则发现工具失败: %w", err))
+		run.finish(nil, fmt.Errorf("构建规则工具失败: %w", err))
 		return
 	}
 
@@ -605,6 +615,7 @@ func runRuleDiscovery(ctx context.Context, sh *core.Shared, uid int64,
 	// 模型不收敛（一直调工具不写规则）的情况。
 	ag, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: chat,
+		MessageRewriter:  rewrite,
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: tools,
 			// 顺序执行让步骤日志的顺序与模型意图一致，也避免并发工具
@@ -613,8 +624,14 @@ func runRuleDiscovery(ctx context.Context, sh *core.Shared, uid int64,
 			// 模型偶尔会调用不存在的工具；不接这个回调时 ToolsNode 会
 			// 直接返回错误把图掐死，模型连纠正工具名的机会都没有。
 			UnknownToolsHandler: func(ctx context.Context, name, input string) (string, error) {
+				var names []string
+				for _, available := range tools {
+					if info, err := available.Info(ctx); err == nil {
+						names = append(names, info.Name)
+					}
+				}
 				msg := fmt.Sprintf("没有名为 %s 的工具，可用工具：%s。请改用可用工具重试。",
-					name, strings.Join(ruleAgentToolNames, "、"))
+					name, strings.Join(names, "、"))
 				run.toolFailStep(name, msg)
 				return msg, nil
 			},
@@ -642,10 +659,13 @@ func runRuleDiscovery(ctx context.Context, sh *core.Shared, uid int64,
 
 	_, genErr := ag.Generate(ctx,
 		[]*schema.Message{
-			schema.SystemMessage(ruleAgentSystemPrompt),
-			schema.UserMessage(ruleAgentKickoff(sh, opts)),
+			schema.SystemMessage(system),
+			schema.UserMessage(kickoff),
 		},
 		einoagent.WithComposeOptions(compose.WithCallbacks(handler)))
+	if genErr == nil && review != nil {
+		run.reviewSummary, genErr = review.apply(ctx)
+	}
 	run.finish(genErr, nil)
 }
 
