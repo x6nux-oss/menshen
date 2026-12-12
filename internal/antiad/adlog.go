@@ -22,7 +22,7 @@ func logAd(b *core.Bot, m *tg.Message, v adVerdict, action, reason string) int64
 	switch v.Decider {
 	case "":
 		verdict = "error"
-	case adDeciderSkipped:
+	case adDeciderSkipped, "manual-ban":
 		verdict = "skipped" // 没送检，不是判定失败
 	}
 	note := v.Reason
@@ -169,9 +169,11 @@ func recordDecision(r AdLogRow) string {
 	return stageDecision(llm.Delete, llm.Mute)
 }
 
+const RecordVerdictSQL = `CASE WHEN decider='manual-ban' THEN 'skipped' ELSE verdict END`
+
 func LoadAdLog(s *store.Store, id int64) (AdLogRow, bool) {
 	var r AdLogRow
-	err := s.Read.QueryRow(`SELECT id,bot_id,chat_id,user_id,message_id,text,verdict,
+	err := s.Read.QueryRow(`SELECT id,bot_id,chat_id,user_id,message_id,text,`+RecordVerdictSQL+`,
 		confidence,decider,ad_kind,action,reason,prompt_tokens,completion_tokens,
 		quota_cost,created_at,user_name,so_verdict,llm_verdict FROM antiad_log WHERE id=?`, id).
 		Scan(&r.ID, &r.BotID, &r.ChatID, &r.UserID, &r.MessageID, &r.Text, &r.Verdict,

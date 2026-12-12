@@ -137,7 +137,7 @@ func LoadUserLogs(sh *core.Shared, botID, uid int64, processedOnly bool,
 		where += ` AND ` + processedCond
 	}
 	args = append(args, limit, offset)
-	rows, err := sh.Store.Read.Query(`SELECT id,chat_id,verdict,confidence,ad_kind,
+	rows, err := sh.Store.Read.Query(`SELECT id,chat_id,`+RecordVerdictSQL+`,confidence,ad_kind,
 		action,reason,text,created_at FROM antiad_log WHERE `+where+`
 		ORDER BY id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {

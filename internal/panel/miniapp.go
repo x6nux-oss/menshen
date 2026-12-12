@@ -1410,7 +1410,7 @@ func miniRuleTestJSON(sh *core.Shared, r antiad.RuleTestResult) map[string]any {
 }
 
 // miniLogCols 是记录列表与详情共用的列清单。
-const miniLogCols = `id,bot_id,chat_id,user_id,message_id,verdict,confidence,
+const miniLogCols = `id,bot_id,chat_id,user_id,message_id,` + antiad.RecordVerdictSQL + `,confidence,
 		ad_kind,action,reason,text,decider,quota_cost,created_at`
 
 func miniLogRow(out map[string]any, id, botID, chatID, userID, msgID, cost, at int64,
@@ -1546,9 +1546,9 @@ func miniLogs(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 	case "clean":
 		// 流水写入的是 'clean'（见 antiad.logAd）；'none' 也一并匹配，
 		// 避免历史记录在筛选时被排除。
-		condWhere += " AND verdict IN ('clean','none')"
+		condWhere += " AND " + antiad.RecordVerdictSQL + " IN ('clean','none')"
 	case "skipped":
-		condWhere += " AND verdict='skipped'"
+		condWhere += " AND " + antiad.RecordVerdictSQL + "='skipped'"
 	}
 	if target := miniInt(body, "user_id"); target != 0 {
 		condWhere += " AND user_id=?"

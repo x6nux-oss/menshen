@@ -647,6 +647,29 @@ func TestGroupQuoteNotJudged(t *testing.T) {
 	}
 }
 
+func TestExternalQuoteForcesReviewOnClean(t *testing.T) {
+	b, _ := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, b, -100)
+	_, reviewCalls := fakeAIWith(t, b,
+		soReply("clean", 1, "none", "message"),
+		llmReply(false, 0.9, "none", "message"))
+
+	message := testutil.GroupMsg(-100, 42, 8, "真的假的啊")
+	message.ExternalReply = &tg.ExternalReplyInfo{
+		Text: "完整版下方看，点击频道入口",
+		Chat: &tg.Chat{ID: -100999, Title: "某频道"},
+	}
+	HandleGroupMessage(b, message)
+	waitIdle(t, b)
+
+	if calls := reviewCalls.Load(); calls != 1 {
+		t.Fatalf("外部引用应触发复判，实际复判 %d 次", calls)
+	}
+	if rows := countRows(t, b, `SELECT COUNT(*) FROM ai_log WHERE endpoint='chat' AND instr(input,'完整版下方看')>0`); rows != 1 {
+		t.Fatalf("复判应收到引用文本，实际 %d 条", rows)
+	}
+}
+
 // TestChannelQuoteNotRecorded：引用本群里频道（或匿名管理员代表的群本身）
 // 发的帖子时，引用段断了 —— 它不是引用者写的内容。成员回复一条频道广告，
 // 那段广告不该落进他自己的留底：留底喂给复查与 recent_context，之后会被

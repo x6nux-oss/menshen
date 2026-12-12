@@ -425,11 +425,11 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 	// 规则命中时必须过大模型复判（systemone 已被跳过）；其余沿用采信线与
 	// 要罚才复判。
 	//
-	// 带链接预览的消息在初判判正常时也交复判：预览是初判读不懂的新载荷
-	// （它可能只看了正文里那个链接），而这恰恰是「只发一个链接」的引流形态。
+	// 初判可能只读本人正文，漏掉链接预览或外部引用里的引流内容。
 	// 初判不可用、已由大模型顶上的不重复跑；判广告的走正常采信线。
+	needsContextReview := state.Quoted != nil || len(state.Message.LinkPreviews) > 0
 	forceReview := hasLLM(b, snap) && (ruleHit ||
-		(!v.IsAd && v.Decider == "systemone" && len(state.Message.LinkPreviews) > 0))
+		(!v.IsAd && v.Decider == "systemone" && needsContextReview))
 	if !needReview(b, snap, v, act) && !forceReview && !belowFloor {
 		finish(v, adAction{}, "")
 		return

@@ -56,6 +56,10 @@ func TestMiniLogsFiltersAndSearch(t *testing.T) {
 	seed(4, 558, "ad", "deleted", "促销优惠", "推销")
 	seed(5, 559, "none", "none", "旧版遗留的正常记录", "")
 	seed(6, 600, "ad", "alerted", "看 #3 这条", "")
+	seed(7, 601, "clean", "banned", "人工封禁的消息", "")
+	if _, err := sh.Store.Write.Exec(`UPDATE antiad_log SET decider='manual-ban' WHERE message_id=7`); err != nil {
+		t.Fatal(err)
+	}
 
 	if got := ids(call("logs", map[string]any{"verdict": "deleted"})); len(got) != 2 ||
 		!got[1] || !got[4] {
@@ -64,8 +68,12 @@ func TestMiniLogsFiltersAndSearch(t *testing.T) {
 	if got := ids(call("logs", map[string]any{"verdict": "clean"})); !got[2] || !got[5] || len(got) != 2 {
 		t.Errorf("正常筛选应命中 #2 与旧版 #5，得到 %v", got)
 	}
-	if got := ids(call("logs", map[string]any{"verdict": "skipped"})); !got[3] || len(got) != 1 {
-		t.Errorf("跳过筛选应命中 #3，得到 %v", got)
+	if got := ids(call("logs", map[string]any{"verdict": "skipped"})); !got[3] || !got[7] || len(got) != 2 {
+		t.Errorf("未送检筛选应命中 #3 和 #7，得到 %v", got)
+	}
+	manual := call("logs", map[string]any{"q": "#7"})["logs"].([]any)[0].(map[string]any)
+	if manual["verdict"] != "skipped" || manual["action"] != "banned" {
+		t.Errorf("人工封禁应显示未送检及封禁处置，得到 %v", manual)
 	}
 	if got := ids(call("logs", map[string]any{"q": "微信"})); !got[1] || len(got) != 1 {
 		t.Errorf("原文搜索应命中 #1，得到 %v", got)
