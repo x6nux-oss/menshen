@@ -8,7 +8,7 @@
 - 一个 Telegram bot（从 [@BotFather](https://t.me/BotFather) 申请）与你的 TG 数字 user_id
 - 长轮询模式不需要公网地址，但只能做配置管理（主 bot 不入群、不判定）；
   要真正反广告需要 webhook 模式 + 一个 https 域名
-- 自建：Go 1.26.11+；也可以直接用 `ghcr.io/x6nux/menshen` 镜像（amd64 / arm64）
+- 自建：Go 1.26.12 或 1.27.5 及以上；也可以直接用 `ghcr.io/x6nux/menshen` 镜像（amd64 / arm64）
 
 ## 两种接入方式
 
