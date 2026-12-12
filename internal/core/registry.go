@@ -187,7 +187,7 @@ func (sh *Shared) ProbeBot(token string) (int64, string, error) {
 		} `json:"result"`
 	}
 	if json.Unmarshal(raw, &resp) != nil {
-		return 0, "", fmt.Errorf("Telegram 响应无法解析")
+		return 0, "", fmt.Errorf("无法解析 Telegram 响应")
 	}
 	if !resp.OK || resp.Result.ID == 0 {
 		desc := resp.Description

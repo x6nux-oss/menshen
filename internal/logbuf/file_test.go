@@ -25,13 +25,6 @@ func TestLogPathFor(t *testing.T) {
 	}
 }
 
-func writeFile(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte("seed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func filesIn(t *testing.T, dir, prefix string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

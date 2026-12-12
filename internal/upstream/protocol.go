@@ -565,7 +565,7 @@ func chatFromCloudflare(result []byte) ([]byte, error) {
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(result, &r); err != nil {
-		return nil, fmt.Errorf("Cloudflare chat 响应无法解析: %w", err)
+		return nil, fmt.Errorf("无法解析 Cloudflare chat 响应: %w", err)
 	}
 	prompt, completion := r.Usage.PromptTokens, r.Usage.CompletionTokens
 	if prompt == 0 {
@@ -641,7 +641,7 @@ func chatFromAnthropic(raw []byte) ([]byte, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("Anthropic 响应无法解析: %w", err)
+		return nil, fmt.Errorf("无法解析 Anthropic 响应: %w", err)
 	}
 	if r.Error != nil && r.Error.Message != "" {
 		return nil, fmt.Errorf("上游返回错误: %s", r.Error.Message)
@@ -683,7 +683,7 @@ func chatFromGemini(raw []byte) ([]byte, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("Gemini 响应无法解析: %w", err)
+		return nil, fmt.Errorf("无法解析 Gemini 响应: %w", err)
 	}
 	if r.Error != nil && r.Error.Message != "" {
 		return nil, fmt.Errorf("上游返回错误: %s", r.Error.Message)
@@ -695,7 +695,7 @@ func chatFromGemini(raw []byte) ([]byte, error) {
 		}
 	}
 	if text.Len() == 0 && r.PromptFeedback != nil && r.PromptFeedback.BlockReason != "" {
-		return nil, fmt.Errorf("Gemini 拒答: %s", r.PromptFeedback.BlockReason)
+		return nil, fmt.Errorf("模型 Gemini 拒答: %s", r.PromptFeedback.BlockReason)
 	}
 	return chatEnvelope(text.String(), "",
 		openAIUsage(r.UsageMetadata.PromptTokenCount, r.UsageMetadata.CandidatesTokenCount,
@@ -726,10 +726,10 @@ func UnwrapCF(raw []byte) (json.RawMessage, error) {
 		return nil, fmt.Errorf("不是 Cloudflare 信封: %w", err)
 	}
 	if env.Success != nil && !*env.Success {
-		return nil, fmt.Errorf("Cloudflare 返回失败: %s", cfErrText(env.Errors))
+		return nil, fmt.Errorf("调用 Cloudflare 失败: %s", cfErrText(env.Errors))
 	}
 	if len(env.Result) == 0 || string(env.Result) == "null" {
-		return nil, fmt.Errorf("Cloudflare 信封里没有 result")
+		return nil, fmt.Errorf("无法从 Cloudflare 响应中获取 result")
 	}
 	return env.Result, nil
 }

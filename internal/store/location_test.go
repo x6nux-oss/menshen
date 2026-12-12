@@ -70,7 +70,7 @@ func TestSnapshotLocationCached(t *testing.T) {
 	if got := snap.Location().String(); got != "Asia/Shanghai" {
 		t.Fatalf("默认时区应为 Asia/Shanghai，得到 %s", got)
 	}
-	if snap.Location() != snap.Location() {
+	if first := snap.Location(); first != snap.Location() {
 		t.Error("同一快照应返回同一个 *Location（构建时解析一次）")
 	}
 }
