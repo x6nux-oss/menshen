@@ -11,6 +11,7 @@
 # archive.tar。脚本做四件事：校验备份、把现有库/归档挪到一边、替换并解包、
 # 再校验恢复后的库。**运行前先停服**；脚本不会替你停进程。
 set -eu
+umask 077
 
 usage() {
 	echo "用法: $0 <备份目录> <数据目录> [库文件名]" >&2
@@ -21,6 +22,7 @@ usage() {
 backup=$1
 data_dir=$2
 db_name=${3:-data.db}
+case "$db_name" in */*|.|..|archive) usage ;; esac
 
 BIN=${BIN:-menshen}
 if ! command -v "$BIN" >/dev/null 2>&1 && [ ! -x "$BIN" ]; then
@@ -31,30 +33,42 @@ fi
 [ -d "$data_dir" ] || { echo "数据目录不存在: $data_dir" >&2; exit 1; }
 
 echo "==> 校验备份"
-"$BIN" -verify-db "$backup/data.db"
+stage=$(mktemp -d "$data_dir/.restore.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' INT TERM
+cp "$backup/data.db" "$stage/data.db"
+chmod 600 "$stage/data.db"
+"$BIN" -verify-db "$stage/data.db"
+if [ -f "$backup/archive.tar" ]; then
+	mkdir "$stage/archive"
+	echo "==> 解包归档"
+	tar -xf "$backup/archive.tar" -C "$stage/archive"
+fi
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 db_path=$data_dir/$db_name
-if [ -f "$db_path" ]; then
-	# 旧库连同 WAL/SHM 一起挪走：残留的 WAL 属于旧库，不能陪着新库启动。
-	mv "$db_path" "$db_path.bak-$ts"
-	[ -f "$db_path-wal" ] && mv "$db_path-wal" "$db_path-wal.bak-$ts"
-	[ -f "$db_path-shm" ] && mv "$db_path-shm" "$db_path-shm.bak-$ts"
-	echo "==> 旧库已移到 $db_path.bak-$ts"
-fi
+archive_dir=$data_dir/archive
+for path in "$db_path" "$db_path-wal" "$db_path-shm" "$archive_dir"; do
+	if [ -e "$path.bak-$ts" ] || [ -L "$path.bak-$ts" ]; then
+		echo "备份目标已存在: $path.bak-$ts" >&2
+		exit 1
+	fi
+done
+for path in "$db_path" "$db_path-wal" "$db_path-shm"; do
+	if [ -f "$path" ] || [ -L "$path" ]; then
+		mv "$path" "$path.bak-$ts"
+		echo "==> 旧文件已移到 $path.bak-$ts"
+	fi
+done
 
 echo "==> 写入备份库"
-cp "$backup/data.db" "$db_path"
-chmod 600 "$db_path"
+mv "$stage/data.db" "$db_path"
 
-if [ -f "$backup/archive.tar" ]; then
-	archive_dir=$data_dir/archive
-	if [ -d "$archive_dir" ]; then
+if [ -d "$stage/archive" ]; then
+	if [ -e "$archive_dir" ] || [ -L "$archive_dir" ]; then
 		mv "$archive_dir" "$archive_dir.bak-$ts"
 	fi
-	mkdir -p "$archive_dir"
-	echo "==> 解包归档"
-	tar -xf "$backup/archive.tar" -C "$archive_dir"
+	mv "$stage/archive" "$archive_dir"
 	chmod 700 "$archive_dir"
 else
 	echo "==> 备份不含归档（archive.tar）"

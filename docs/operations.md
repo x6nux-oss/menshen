@@ -189,7 +189,7 @@ scrape_configs:
 | `menshen_db_wal_size_bytes` | gauge | `-wal` 文件 |
 | `menshen_db_free_bytes` | gauge | `freelist_count × page_size`，只删行不缩文件时升高 |
 | `menshen_archive_size_bytes` | gauge | 归档目录体积（30 秒缓存） |
-| `menshen_backup_last_success_timestamp_seconds` | gauge | 备份目录最新文件时间；没有备份时**无样本** |
+| `menshen_backup_last_success_timestamp_seconds` | gauge | 最新已完成快照的 UTC 时间；没有备份时**无样本** |
 | `menshen_appeals_open` | gauge | 未结申诉 |
 | `menshen_join_verify_pending` | gauge | 待验证入群 |
 
@@ -394,7 +394,7 @@ systemctl stop menshen
 # 2) 列出备份，选一份（目录名是 UTC 时间）
 ls -1 /app/data/backups
 
-# 3) 恢复（脚本会：校验备份 → 旧库/归档挪到 .bak-<时间戳> → 替换并解包 → 再校验）
+# 3) 恢复（先在临时目录校验并解包，再隔离旧库、WAL、SHM 和归档，替换后复核）
 BIN=/app/menshen scripts/restore.sh \
     /app/data/backups/20261124T030000Z /app/data data.db
 

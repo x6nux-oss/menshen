@@ -162,6 +162,43 @@ func TestPruneKeepsNewest(t *testing.T) {
 	}
 }
 
+func TestPruneOnlyCompletedSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"20260101T000000Z-bak", "20260102T000000Z-9", "20260102T000000Z-10", "20260103T000000Z"} {
+		path := filepath.Join(dir, name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if name != "20260103T000000Z" {
+			if err := os.WriteFile(filepath.Join(path, "data.db"), []byte("db"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := Prune(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"20260101T000000Z-bak", "20260102T000000Z-10"} {
+		if _, err := os.Stat(filepath.Join(dir, name, "data.db")); err != nil {
+			t.Errorf("误删 %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "20260102T000000Z-9")); !os.IsNotExist(err) {
+		t.Error("应淘汰同秒较旧的快照")
+	}
+	if got := Latest(dir).Format(dirTimeLayout); got != "20260102T000000Z" {
+		t.Errorf("空目录不应计作成功备份：%s", got)
+	}
+}
+
+func TestSnapshotRejectsInvalidArchive(t *testing.T) {
+	dir := t.TempDir()
+	storage, dbPath := openTestStore(t, dir)
+	if _, err := Snapshot(storage.Read, Options{DBPath: dbPath, ArchiveDir: dbPath}); err == nil {
+		t.Fatal("归档路径不是目录时不能报告备份成功")
+	}
+}
+
 func TestSnapshotUnwritableDir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受目录权限限制")
@@ -180,6 +217,12 @@ func TestSnapshotUnwritableDir(t *testing.T) {
 
 func TestVerifyFileRejectsCorruption(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bad.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyFile(path); err == nil {
+		t.Error("零字节备份应校验失败")
+	}
 	if err := os.WriteFile(path, []byte("this is not sqlite"), 0o600); err != nil {
 		t.Fatal(err)
 	}

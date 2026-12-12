@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -78,6 +80,29 @@ func TestMetricsOutput(t *testing.T) {
 	}
 	if strings.Contains(body, testutil.TestToken) {
 		t.Error("指标输出不得包含 bot token")
+	}
+}
+
+func TestBackupMetricSkipsIncompleteSnapshots(t *testing.T) {
+	reg, bot := testutil.NewTestRegistry(t, dispatch)
+	dir := t.TempDir()
+	bot.Cfg.DBPath = filepath.Join(dir, "data.db")
+	tmp := filepath.Join(dir, "backups", ".tmp-20260101T000000Z")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "data.db"), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const metric = "\nmenshen_backup_last_success_timestamp_seconds "
+	if strings.Contains(opsRequest(reg, "/metrics", "127.0.0.1:5000", "").Body.String(), metric) {
+		t.Error("临时快照不应被报告为成功备份")
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "backups", "20260101T000000Z")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(opsRequest(reg, "/metrics", "127.0.0.1:5000", "").Body.String(), metric+"1767225600") {
+		t.Error("应报告成功快照的 UTC 时间")
 	}
 }
 

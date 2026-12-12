@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"menshen/internal/backup"
 	"menshen/internal/metrics"
 	"menshen/internal/store"
 )
@@ -210,11 +211,11 @@ func newMetrics(sh *Shared) *Metrics {
 		"Message archive directory size.", nil,
 		func(yield func([]string, int64)) { yield(nil, m.archiveBytes(sh)) })
 	m.reg.FuncGauge(metricPrefix+"backup_last_success_timestamp_seconds",
-		"Unix time of the newest backup file; absent when no backup exists.",
+		"Unix time of the newest completed snapshot; absent when no backup exists.",
 		nil,
 		func(yield func([]string, int64)) {
-			if ts := sh.backupTimestamp(); ts > 0 {
-				yield(nil, ts)
+			if stamp := backup.Latest(backup.DirFor(sh.Cfg.DBPath)); !stamp.IsZero() {
+				yield(nil, stamp.Unix())
 			}
 		})
 	m.reg.FuncGauge(metricPrefix+"appeals_open",
@@ -315,28 +316,6 @@ func (m *Metrics) archiveBytes(sh *Shared) int64 {
 	})
 	m.archiveSize, m.archiveAt = total, time.Now()
 	return total
-}
-
-// backupTimestamp 取备份目录里最新文件的修改时间。
-//
-// 备份由 M1（CODE-40）落在数据库同目录的 backups/ 下；在那之前目录不存在，
-// 这个 gauge 就不产出样本 —— 采集侧用 absent() 告警，而不是把「从未备份」
-// 伪装成 epoch 0。
-func (sh *Shared) backupTimestamp() int64 {
-	dir := filepath.Join(filepath.Dir(sh.Cfg.DBPath), "backups")
-	var newest int64
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
-			if ts := info.ModTime().Unix(); ts > newest {
-				newest = ts
-			}
-		}
-		return nil
-	})
-	return newest
 }
 
 // HTTPMiddleware 记录按路由聚合的请求数与耗时。标签里只有分类后的路由名，

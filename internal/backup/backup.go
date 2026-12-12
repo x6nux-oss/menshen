@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,15 +92,23 @@ func Snapshot(db *sql.DB, opts Options) (Result, error) {
 	// 上次进程中途退出留下的临时目录会一直占盘，顺手清掉。
 	removeStaleTemps(opts.Dir)
 
-	ts := time.Now().UTC().Truncate(time.Second)
-	final := filepath.Join(opts.Dir, ts.Format(dirTimeLayout))
-	for i := 1; ; i++ {
-		if _, err := os.Stat(final); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		final = filepath.Join(opts.Dir,
-			fmt.Sprintf("%s-%d", ts.Format(dirTimeLayout), i))
+	stamp := time.Now().UTC().Format(dirTimeLayout)
+	entries, err := os.ReadDir(opts.Dir)
+	if err != nil {
+		return Result{}, err
 	}
+	var next int
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), stamp) {
+			if _, seq, ok := parseDirName(entry.Name()); ok && seq >= next {
+				next = seq + 1
+			}
+		}
+	}
+	if next > 0 {
+		stamp += "-" + strconv.Itoa(next)
+	}
+	final := filepath.Join(opts.Dir, stamp)
 
 	tmp := filepath.Join(opts.Dir, ".tmp-"+filepath.Base(final))
 	if err := os.Mkdir(tmp, 0o700); err != nil {
@@ -123,7 +132,10 @@ func Snapshot(db *sql.DB, opts Options) (Result, error) {
 	}
 
 	// 库快照之后才打包归档：索引是库快照那一刻的，归档只会更全。
-	if info, err := os.Stat(opts.ArchiveDir); err == nil && info.IsDir() {
+	if info, err := os.Stat(opts.ArchiveDir); err == nil {
+		if !info.IsDir() {
+			return res, fmt.Errorf("归档路径不是目录: %s", opts.ArchiveDir)
+		}
 		tarPath := filepath.Join(tmp, "archive.tar")
 		if err := tarDir(opts.ArchiveDir, tarPath); err != nil {
 			return res, fmt.Errorf("打包归档目录: %w", err)
@@ -134,6 +146,8 @@ func Snapshot(db *sql.DB, opts Options) (Result, error) {
 		if ti, err := os.Stat(tarPath); err == nil {
 			res.ArchiveBytes = ti.Size()
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return res, fmt.Errorf("检查归档目录: %w", err)
 	}
 
 	if err := os.Rename(tmp, final); err != nil {
@@ -146,8 +160,15 @@ func Snapshot(db *sql.DB, opts Options) (Result, error) {
 	return res, nil
 }
 
-// VerifFile 对指定库文件执行 PRAGMA integrity_check。
+// VerifyFile 对指定库文件执行 PRAGMA integrity_check。
 func VerifyFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("数据库文件为空或不是普通文件: %s", path)
+	}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
 		return err
@@ -188,7 +209,7 @@ func integrity(db *sql.DB, pragma string) error {
 	return nil
 }
 
-// Prune 只保留最新的 keep 份备份；临时目录超过一天也一并清掉。
+// Prune 只保留最新的 keep 份备份。
 func Prune(dir string, keep int) error {
 	if keep <= 0 {
 		keep = defaultKeep
@@ -201,31 +222,43 @@ func Prune(dir string, keep int) error {
 		return err
 	}
 	var names []string
-	for _, e := range entries {
-		if e.IsDir() && parseDirTime(e.Name()) != nil {
-			names = append(names, e.Name())
+	for _, entry := range entries {
+		if _, ok := completedSnapshot(dir, entry); ok {
+			names = append(names, entry.Name())
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	for i := keep; i < len(names); i++ {
-		if err := os.RemoveAll(filepath.Join(dir, names[i])); err != nil {
+	sort.Slice(names, func(left, right int) bool {
+		first, second := names[left], names[right]
+		if first[:len(dirTimeLayout)] == second[:len(dirTimeLayout)] && len(first) != len(second) {
+			return len(first) > len(second)
+		}
+		return first > second
+	})
+	for _, name := range names[min(keep, len(names)):] {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func parseDirTime(name string) *time.Time {
-	base := name
-	// Prune 容忍同秒冲突时的 "-1" 后缀；排序按名字即可。
-	if i := strings.LastIndexByte(base, '-'); i > 0 && len(base)-i <= 4 {
-		base = base[:i]
+func parseDirName(name string) (time.Time, int, bool) {
+	base, suffix, numbered := strings.Cut(name, "-")
+	stamp, err := time.Parse(dirTimeLayout, base)
+	if err != nil || !numbered {
+		return stamp, 0, err == nil
 	}
-	t, err := time.Parse(dirTimeLayout, base)
-	if err != nil {
-		return nil
+	seq, err := strconv.ParseInt(suffix, 10, 32)
+	return stamp, int(seq), err == nil && seq > 0 && strconv.FormatInt(seq, 10) == suffix
+}
+
+func completedSnapshot(dir string, entry fs.DirEntry) (time.Time, bool) {
+	stamp, _, ok := parseDirName(entry.Name())
+	if !entry.IsDir() || !ok {
+		return time.Time{}, false
 	}
-	return &t
+	info, err := os.Lstat(filepath.Join(dir, entry.Name(), "data.db"))
+	return stamp, err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 func removeStaleTemps(dir string) {
@@ -234,7 +267,8 @@ func removeStaleTemps(dir string) {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), ".tmp-") {
+		name, temporary := strings.CutPrefix(e.Name(), ".tmp-")
+		if _, _, ok := parseDirName(name); !e.IsDir() || !temporary || !ok {
 			continue
 		}
 		info, err := e.Info()
@@ -254,7 +288,7 @@ func DirUsage(dir string) (bytes int64, count int) {
 		if !e.IsDir() {
 			continue
 		}
-		if parseDirTime(e.Name()) != nil {
+		if _, ok := completedSnapshot(dir, e); ok {
 			count++
 		}
 		filepath.WalkDir(filepath.Join(dir, e.Name()), func(_ string, d fs.DirEntry, err error) error {
@@ -277,11 +311,8 @@ func Latest(dir string) time.Time {
 	}
 	var latest time.Time
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if t := parseDirTime(e.Name()); t != nil && t.After(latest) {
-			latest = *t
+		if stamp, ok := completedSnapshot(dir, e); ok && stamp.After(latest) {
+			latest = stamp
 		}
 	}
 	return latest
@@ -339,7 +370,7 @@ func tarDir(src, dst string) (err error) {
 			if err != nil {
 				return err
 			}
-			_, cerr := io.Copy(tw, in)
+			_, cerr := io.CopyN(tw, in, info.Size())
 			in.Close()
 			return cerr
 		}
