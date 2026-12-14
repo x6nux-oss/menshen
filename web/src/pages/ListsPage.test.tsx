@@ -3,6 +3,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { ListsView } from '../admin/views/ListsView'
 import type { State } from '../api/types'
 import { mockState } from '../mocks/fixtures'
 import { renderPage } from '../test/renderPage'
@@ -35,6 +36,26 @@ async function renderMain() {
 }
 
 describe('ListsPage 可见性', () => {
+  it.each(['小程序', '桌面端'])('%s 能按 /white 筛选永久群白名单，只有普通白名单能移除', async (client) => {
+    const scope = { bot_id: 0, chat_id: -10056, user_id: 556, expires_at: 0 }
+    useState(stateWith({
+      whitelist: [
+        { ...scope, source: 'adw', by_uid: 100 },
+        { ...scope, source: 'group_white', by_uid: 0, chat: '公开群', chat_url: 'https://t.me/public_group' },
+      ],
+    }))
+    renderPage(client === '小程序' ? <ListsPage /> : <ListsView main />)
+
+    const input = await screen.findByRole('searchbox')
+    expect(screen.getAllByRole('button', { name: '移除' })).toHaveLength(1)
+    fireEvent.change(input, { target: { value: '/white' } })
+    expect(screen.getByRole('link', { name: '公开群' })).toHaveAttribute('href', 'https://t.me/public_group')
+    expect(screen.getByText(/群内 \/white/)).toBeInTheDocument()
+    expect(screen.getByText(/永久/)).toBeInTheDocument()
+    expect(screen.getByText('只读')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移除' })).not.toBeInTheDocument()
+  })
+
   it('主管理员有四个分段', async () => {
     await renderMain()
     for (const name of ['白名单', '资料放行', '联合封禁', '次级管理员']) {

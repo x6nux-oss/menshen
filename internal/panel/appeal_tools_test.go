@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"menshen/internal/antiad"
 	"menshen/internal/testutil"
 	"menshen/internal/tg"
 )
@@ -89,6 +90,79 @@ func TestShowBotExemptListsWhitelistAndRemoves(t *testing.T) {
 		WHERE user_id=555`).Scan(&n)
 	if n != 0 {
 		t.Errorf("wd 回调应删掉白名单行，还剩 %d", n)
+	}
+}
+
+func TestGroupWhiteListedOncePerVisibleChat(t *testing.T) {
+	registry, bot := testutil.NewTestRegistry(t, dispatch)
+	if err := bot.AddAdmin(888, "次管", 777); err != nil {
+		t.Fatal(err)
+	}
+	other, fake := testutil.AddRegistryBot(t, registry, bot.Shared, 43, 888)
+	testutil.EnableAntiad(t, bot, -100)
+	testutil.EnableAntiad(t, other, -100)
+	testutil.EnableAntiad(t, bot, -200)
+	antiad.HandleAdwCommand(bot, testutil.ChatConfOf(t, bot, -100),
+		testutil.GroupMsg(-100, 777, 1, "/white 555"), "555")
+	antiad.HandleAdwCommand(bot, testutil.ChatConfOf(t, bot, -200),
+		testutil.GroupMsg(-200, 777, 2, "/white 666"), "666")
+
+	showBotExempt(other, 777, 0, other.BotID())
+	last := fake.LastCall("sendMessage")
+	text := fmt.Sprint(last["text"])
+	if !strings.Contains(text, "555") || !strings.Contains(text, "群内 /white") ||
+		!strings.Contains(text, "永久") || strings.Contains(text, "666") || strings.Contains(text, "全平台") {
+		t.Errorf("应只显示本机器人所在群的永久白名单：%s", text)
+	}
+	if strings.Contains(fmt.Sprint(last["reply_markup"]), ":wd:") {
+		t.Error("群内白名单不能使用普通白名单移除按钮")
+	}
+	rows := miniWhitelistRows(bot.Shared, 777, true)
+	if len(rows) != 2 {
+		t.Errorf("同群多个机器人应只显示一条群内白名单：%v", rows)
+	} else if rows[0]["user_id"] != int64(555) || rows[0]["chat_id"] != int64(-100) ||
+		rows[0]["chat"] != "测试群" || rows[0]["source"] != "group_white" || rows[0]["expires_at"] != int64(0) {
+		t.Errorf("缺少群内加白的用户、群或来源：%v", rows)
+	}
+	if err := antiad.AddWhitelist(bot.Shared, other.BotID(), -100, 7777, 0, "adw", 888); err != nil {
+		t.Fatal(err)
+	}
+	if rows := miniWhitelistRows(bot.Shared, 888, false); len(rows) != 1 || rows[0]["user_id"] != int64(7777) {
+		t.Errorf("次管仅登记群号不能查看群内加白，保留普通白名单：%v", rows)
+	}
+	HandleAdminCallback(other, cb(888, "a:mb:43:ex"))
+	text = fmt.Sprint(fake.LastCall("editMessageText")["text"])
+	if strings.Contains(text, "555") || !strings.Contains(text, "7777") {
+		t.Errorf("次管不能凭群号读取群内白名单：%s", text)
+	}
+	groupCallback := cb(777, "a:mb:43:ex")
+	groupCallback.Message.Chat = &tg.Chat{ID: -100, Type: "supergroup"}
+	before := fake.CountCalls("editMessageText")
+	HandleAdminCallback(other, groupCallback)
+	if fake.CountCalls("editMessageText") != before {
+		t.Error("名单只应展示在管理员本人私聊")
+	}
+}
+
+func TestGroupWhiteLongListPages(t *testing.T) {
+	_, bot := testutil.NewTestRegistry(t, dispatch)
+	testutil.EnableAntiad(t, bot, -100)
+	if _, err := bot.Store.Write.Exec(`WITH RECURSIVE ids(uid) AS (
+		VALUES(10001) UNION ALL SELECT uid+1 FROM ids WHERE uid<10120)
+		INSERT INTO group_members(chat_id,user_id,first_seen,whitelisted) SELECT -100,uid,0,1 FROM ids`); err != nil {
+		t.Fatal(err)
+	}
+	fake := bot.TG.(*testutil.FakeTG)
+	callback := "a:mb:" + itoa(bot.BotID()) + ":ex"
+	HandleAdminCallback(bot, cb(777, callback))
+	first := fake.LastCall("editMessageText")
+	if len([]rune(fmt.Sprint(first["text"]))) > 4096 || !strings.Contains(fmt.Sprint(first["reply_markup"]), callback+":2") {
+		t.Fatal("长名单应分页并提供下一页按钮")
+	}
+	HandleAdminCallback(bot, cb(777, callback+":2"))
+	second := fake.LastCall("editMessageText")
+	if strings.Contains(fmt.Sprint(second["text"]), "10001") || !strings.Contains(fmt.Sprint(second["reply_markup"]), callback+":1") {
+		t.Error("下一页不应重复首页条目，并应能返回上一页")
 	}
 }
 

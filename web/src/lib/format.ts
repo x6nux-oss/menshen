@@ -145,6 +145,7 @@ export function deciderLabel(d: string): string {
 
 const WHITE_SOURCE_LABELS: Record<string, string> = {
   adw: '/adw 白名单',
+  group_white: '群内 /white',
   miniapp: 'Mini App 添加',
   appeal: '申诉通过',
   uad: '群内 /uad',

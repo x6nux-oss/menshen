@@ -659,11 +659,14 @@ func miniBotsClause(sh *core.Shared, uid int64, main bool) (string, []any) {
 }
 
 func miniWhitelistRows(sh *core.Shared, uid int64, main bool) []map[string]any {
-	out := []map[string]any{}
-	for _, w := range sh.Cache.Snap().Whitelist {
-		if !main && w.BotID != 0 && !sh.CanManageBot(uid, w.BotID) {
-			continue
-		}
+	where, args := miniBotsClause(sh, uid, main)
+	entries, err := panelWhitelist(sh, main, where, args...)
+	if err != nil {
+		slog.Error("miniapp：读取白名单失败", "err", err)
+		return []map[string]any{}
+	}
+	out := make([]map[string]any, 0, len(entries))
+	for _, w := range entries {
 		m := map[string]any{
 			"bot_id": w.BotID, "chat_id": w.ChatID, "user_id": w.UserID,
 			"expires_at": w.ExpiresAt, "source": w.Source, "by_uid": w.ByUID,

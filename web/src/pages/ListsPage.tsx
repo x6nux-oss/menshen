@@ -49,8 +49,8 @@ function botLabelOf(bots: Bot[], botID: number): string {
 }
 
 /** ScopeText 白名单范围：全平台 / bot 所有群 / 群（公开群带 t.me 链接）。 */
-function ScopeText({ w }: { w: Pick<WhiteRow, 'bot_id' | 'chat_id' | 'chat' | 'chat_url'> }) {
-  if (w.bot_id === 0) return <>全平台</>
+function ScopeText({ w }: { w: WhiteRow }) {
+  if (w.bot_id === 0 && w.source !== 'group_white') return <>全平台</>
   if (w.chat_id === 0) return <>bot 所有群</>
   return (
     <>
@@ -411,7 +411,7 @@ export function ListsPage({ section }: { section?: string }) {
             </div>
             {whiteRows.map((w) => (
               <ListRow
-                key={`${w.bot_id}:${w.chat_id}:${w.user_id}`}
+                key={`${w.bot_id}:${w.chat_id}:${w.user_id}:${w.source}`}
                 primary={
                   <>
                     {w.user_id} · <ScopeText w={w} />
@@ -420,7 +420,7 @@ export function ListsPage({ section }: { section?: string }) {
                 secondary={`来源 ${whiteSourceLabel(w.source)} · ${
                   w.expires_at ? `到 ${fmtTS(w.expires_at, tz)}` : '永久'
                 }`}
-                trailing={
+                trailing={w.source === 'group_white' ? <Badge>只读</Badge> : (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -430,7 +430,7 @@ export function ListsPage({ section }: { section?: string }) {
                   >
                     移除
                   </Button>
-                }
+                )}
               />
             ))}
             {whiteRows.length === 0 && <EmptyLine>没有匹配的白名单</EmptyLine>}

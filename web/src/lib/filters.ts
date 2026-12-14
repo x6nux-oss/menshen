@@ -1,5 +1,6 @@
 // 名单类列表的本地过滤与各类行的搜索键。
 import type { GbanRow, ProfileOKRow, WhiteRow } from '../api/types'
+import { whiteSourceLabel } from './format'
 
 /** matchQuery 大小写不敏感的包含匹配；查询为空（或全空白）返回 true。 */
 export function matchQuery(key: string, q: string): boolean {
@@ -20,7 +21,8 @@ export function gbanKey(g: Pick<GbanRow, 'user_id' | 'reason'>): string {
 
 /** whiteKey 白名单行的搜索键：uid + 来源 + bot + 群。 */
 export function whiteKey(w: Pick<WhiteRow, 'user_id' | 'source' | 'bot_id' | 'chat_id'>): string {
-  return `${w.user_id} ${w.source || ''} ${w.bot_id} ${w.chat_id}`
+  const source = w.source === 'group_white' ? whiteSourceLabel(w.source) : w.source
+  return `${w.user_id} ${source || ''} ${w.bot_id} ${w.chat_id}`
 }
 
 /** profileOKKey 资料放行行的搜索键：uid + bot 展示名 + 原因。 */

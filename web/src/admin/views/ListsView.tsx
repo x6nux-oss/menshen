@@ -1,6 +1,6 @@
 // 名单管理：白名单 / 资料放行 / 联合封禁（全局 + 专属）/ 次级管理员。
 import { useState } from 'react'
-import { Button, Checkbox, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui'
+import { Badge, Button, Checkbox, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui'
 import { useAdminMutation, useGbanMutation, useGbanOwnMutation, useWhitelistMutation } from '../../api/mutations'
 import { useMiniState } from '../../api/hooks'
 import { filterRows, gbanKey, profileOKKey, whiteKey } from '../../lib/filters'
@@ -72,13 +72,13 @@ function WhitelistSection() {
   const rows = filterRows(whitelist, q, whiteKey)
   const botLabel = (id: number) => (id === 0 ? '全平台' : (bots.find((b) => b.bot_id === id)?.label ?? `bot ${id}`))
   const scope = (row: WhiteRow) =>
-    row.bot_id === 0 ? (
+    row.bot_id === 0 && row.source !== 'group_white' ? (
       <>全平台</>
     ) : row.chat_id === 0 ? (
       <>{`${botLabel(row.bot_id)} 下所有群`}</>
     ) : (
       <>
-        {`${botLabel(row.bot_id)} · `}
+        {row.source === 'group_white' ? '群 ' : `${botLabel(row.bot_id)} · `}
         <ChatRef name={row.chat} url={row.chat_url} fallback={row.chat_id} />
       </>
     )
@@ -98,7 +98,7 @@ function WhitelistSection() {
       key: 'actions',
       header: '',
       width: 80,
-      render: (row) => (
+      render: (row) => row.source === 'group_white' ? <Badge>只读</Badge> : (
         <Button
           size="sm"
           variant="ghost"
@@ -186,7 +186,7 @@ function WhitelistSection() {
       </Toolbar>
       <DataTable
         rows={rows}
-        rowKey={(row) => `${row.bot_id}:${row.chat_id}:${row.user_id}`}
+        rowKey={(row) => `${row.bot_id}:${row.chat_id}:${row.user_id}:${row.source}`}
         empty={<span className="text-[13px] text-muted-foreground">白名单为空。</span>}
         columns={columns}
       />

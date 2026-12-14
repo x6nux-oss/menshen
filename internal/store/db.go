@@ -862,6 +862,7 @@ func ensureIndexes(db *sql.DB) error {
 		// 宽表扫描变成窄索引扫描，实测 COUNT 63 ms → 19 ms。
 		`CREATE INDEX IF NOT EXISTS idx_antiad_action_id ON antiad_log(action, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_gmember_user ON group_members(user_id, ad_hits, chat_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_gmember_white ON group_members(chat_id, user_id) WHERE whitelisted=1`,
 		`CREATE INDEX IF NOT EXISTS idx_gmember_last_msg ON group_members(last_msg_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gmember_pwnext ON group_members(chat_id, prewarm_next_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_wc_appeal ON web_checks(appeal_id, id)`,

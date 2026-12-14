@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"html"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -419,6 +420,10 @@ func handleMyBotsCallback(b *core.Bot, q *tg.CallbackQuery) {
 		b.AnswerCallback(q.ID, "主 bot 只做配置管理与接入其他 bot")
 		return
 	}
+	if chatID != uid && (strings.HasPrefix(parts[3], "ex") || parts[3] == "wd") {
+		b.AnswerCallback(q.ID, "请在私聊中管理豁免名单")
+		return
+	}
 
 	switch parts[3] {
 	case "c": // 群相关
@@ -430,7 +435,11 @@ func handleMyBotsCallback(b *core.Bot, q *tg.CallbackQuery) {
 
 	case "ex": // 豁免用户
 		b.AnswerCallback(q.ID, "")
-		showBotExempt(b, chatID, msgID, botID)
+		page := 1
+		if len(parts) >= 5 {
+			page = parseIntDefault(parts[4], 1)
+		}
+		showBotExemptPage(b, chatID, msgID, botID, page)
 
 	case "exa": // a:mb:<id>:exa —— 添加豁免
 		b.AnswerCallback(q.ID, "")
@@ -678,15 +687,55 @@ func showBotConfig(b *core.Bot, chatID, msgID, botID int64) {
 	b.EditOrSend(chatID, msgID, sb.String(), tg.InlineKB(rows...))
 }
 
+const groupWhiteSource = "group_white"
+
+func panelWhitelist(sh *core.Shared, main bool, botScope string, args ...any) ([]store.WhiteRec, error) {
+	query := `SELECT bot_id,chat_id,user_id,expires_at,source,by_uid
+		FROM ad_whitelist WHERE bot_id=0 OR (1=1` + botScope + `)`
+	if main {
+		query += ` UNION ALL SELECT 0,chat_id,user_id,0,?,0 FROM group_members
+			WHERE whitelisted=1 AND chat_id IN (SELECT chat_id FROM bot_chats WHERE 1=1` + botScope + `)`
+		args = slices.Concat(args, []any{groupWhiteSource}, args)
+	}
+	rows, err := sh.Store.Read.Query(query+` ORDER BY user_id,chat_id,bot_id,source`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []store.WhiteRec
+	for rows.Next() {
+		var entry store.WhiteRec
+		if err := rows.Scan(&entry.BotID, &entry.ChatID, &entry.UserID, &entry.ExpiresAt, &entry.Source, &entry.ByUID); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
 // showBotExempt 渲染某个 bot 的豁免名单。
 func showBotExempt(b *core.Bot, chatID, msgID, botID int64) {
-	list := b.Cache.Snap().BotSettingInt64List(botID, "antiad_exempt_users")
+	showBotExemptPage(b, chatID, msgID, botID, 1)
+}
+
+func showBotExemptPage(b *core.Bot, chatID, msgID, botID int64, page int) {
+	const pageSize = 10
+	snap := b.Cache.Snap()
+	list := snap.BotSettingInt64List(botID, "antiad_exempt_users")
+	whitelist, err := panelWhitelist(b.Shared, b.IsMain(chatID), " AND bot_id=?", botID)
+	total := len(list) + len(whitelist)
+	pages := max(1, (total+pageSize-1)/pageSize)
+	page = min(clampPageInt(page), pages)
+	start := (page - 1) * pageSize
+	end := min(start+pageSize, total)
+	whitelist = whitelist[max(start-len(list), 0):max(end-len(list), 0)]
+	list = list[min(start, len(list)):min(end, len(list))]
 
 	var sb strings.Builder
 	sb.WriteString("🙈 <b>豁免用户</b>\n\n")
 	sb.WriteString("名单里的人发言不进判定，一分钱不花。\n")
 	sb.WriteString("<i>群管理员、主管理员与本 bot 的归属人自动豁免，不必加。</i>\n\n")
-	if len(list) == 0 {
+	if total == 0 && err == nil {
 		sb.WriteString("（名单为空）\n")
 	}
 	for _, uid := range list {
@@ -700,47 +749,47 @@ func showBotExempt(b *core.Bot, chatID, msgID, botID int64) {
 			fmt.Sprintf("a:mb:%d:exd:%d", botID, uid)}})
 	}
 
-	// 解禁码 / /white 产生的白名单：群范围或全平台，到期自动失效。
-	type wl struct {
-		botID, chatID, uid, expiresAt int64
-		source                        string
-	}
-	var whitelist []wl
-	rowsW, err := b.Store.Read.Query(`SELECT bot_id,chat_id,user_id,expires_at,source
-		FROM ad_whitelist WHERE bot_id=? OR bot_id=0
-		ORDER BY user_id, chat_id`, botID)
-	if err == nil {
-		for rowsW.Next() {
-			var w wl
-			if rowsW.Scan(&w.botID, &w.chatID, &w.uid, &w.expiresAt, &w.source) == nil {
-				whitelist = append(whitelist, w)
-			}
-		}
-		rowsW.Close()
-	}
-	if len(whitelist) > 0 {
+	if err != nil {
+		slog.Error("面板：读取白名单失败", "err", err)
+		sb.WriteString("\n白名单读取失败，请稍后重试。\n")
+	} else if len(whitelist) > 0 {
 		sb.WriteString("\n<b>白名单</b>（免于反广告检查）\n")
-		loc := b.Cache.Snap().Location()
-		for _, w := range whitelist {
-			scope := "群 " + core.LookupChatRef(b.Cache.Snap(), w.chatID).HTML()
-			if w.chatID == 0 {
+		loc := snap.Location()
+		for _, entry := range whitelist {
+			scope := "群 " + core.LookupChatRef(snap, entry.ChatID).HTML()
+			if entry.Source == groupWhiteSource {
+				fmt.Fprintf(&sb, "• <code>%d</code> ｜ %s ｜ 群内 /white ｜ 永久（只读）\n", entry.UserID, scope)
+				continue
+			}
+			if entry.ChatID == 0 {
 				scope = "本 bot 所有群"
 			}
-			if w.botID == 0 {
+			if entry.BotID == 0 {
 				scope = "全平台"
 			}
 			expires := "永久"
-			if w.expiresAt != 0 {
-				expires = time.Unix(w.expiresAt, 0).In(loc).Format("01-02 15:04")
+			if entry.ExpiresAt != 0 {
+				expires = time.Unix(entry.ExpiresAt, 0).In(loc).Format("01-02 15:04")
 			}
 			fmt.Fprintf(&sb, "• <code>%d</code> ｜ %s ｜ %s ｜ 至 %s\n",
-				w.uid, scope, html.EscapeString(w.source), expires)
+				entry.UserID, scope, html.EscapeString(entry.Source), expires)
 			rows = append(rows, [][2]string{{
-				fmt.Sprintf("🗑 白名单 %d @%d", w.uid, w.chatID),
-				fmt.Sprintf("a:mb:%d:wd:%d:%d", botID, w.chatID, w.uid)}})
+				fmt.Sprintf("🗑 白名单 %d @%d", entry.UserID, entry.ChatID),
+				fmt.Sprintf("a:mb:%d:wd:%d:%d", botID, entry.ChatID, entry.UserID)}})
 		}
 	}
 
+	if pages > 1 {
+		var nav [][2]string
+		if page > 1 {
+			nav = append(nav, [2]string{"◀️ 上一页", fmt.Sprintf("a:mb:%d:ex:%d", botID, page-1)})
+		}
+		nav = append(nav, [2]string{fmt.Sprintf("%d/%d", page, pages), "a:noop"})
+		if page < pages {
+			nav = append(nav, [2]string{"下一页 ▶️", fmt.Sprintf("a:mb:%d:ex:%d", botID, page+1)})
+		}
+		rows = append(rows, nav)
+	}
 	rows = append(rows, [][2]string{{"◀️ 返回", fmt.Sprintf("a:mb:%d", botID)}})
 	b.EditOrSend(chatID, msgID, sb.String(), tg.InlineKB(rows...))
 }
