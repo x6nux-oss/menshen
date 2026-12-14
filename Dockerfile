@@ -2,7 +2,7 @@
 # 也就是镜像里的 /internal/panel/webdist，供下面的 Go 阶段 go:embed。
 # 前端产物与目标架构无关，固定跑构建机的原生架构，避免 QEMU 模拟。
 # 依赖一律在容器里 npm ci（宿主机的 web/node_modules 已由 .dockerignore 排除）。
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS web
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS web
 WORKDIR /src
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
