@@ -96,6 +96,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: menshen:scan
+          no-cache-filters: runtime
           cache-from: type=gha,scope=scan
           cache-to: type=gha,mode=max,scope=scan
       - name: 镜像漏洞扫描
@@ -174,6 +175,7 @@ jobs:
           # 一条 attestation），合并后 manifest 里会多出 unknown/unknown 平台条目。
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
+          no-cache-filters: runtime
           # gha 缓存按架构分 scope：两台 runner 并行导出，同 scope 会互相覆盖。
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}

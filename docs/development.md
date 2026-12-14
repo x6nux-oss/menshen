@@ -27,7 +27,7 @@ npm --prefix web audit --omit=dev --audit-level=high
 `web/` 使用 React、Tailwind CSS 和 Base UI，由 rsbuild 构建，Go 托管三个独立入口：
 **Telegram Mini App**（`/miniapp`）、**桌面端管理面板**（`/admin`）与
 **公开页**（`/_w/*`）。三者共用 `web/src/components` 与设计 token，管理端共用
-`web/src/api`、`web/src/lib` 数据和工具层；页面与外壳各自装配。需要 Node ≥ 22.12：
+`web/src/api`、`web/src/lib` 数据和工具层，页面与外壳各自装配。支持 Node.js 22.22.2 及以上的 22.x、24.15.0 及以上的 24.x，或 26 及以上版本。
 
 ```bash
 npm --prefix web install          # 安装依赖

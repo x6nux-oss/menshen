@@ -18,7 +18,7 @@ RUN test -f /internal/panel/webdist/public.html
 # 是给本地 `docker buildx build --platform linux/arm64` 省掉模拟编译的开销。
 # 本地 docker build / compose 构建时（BuildKit，Docker 23+ 默认）这几个值
 # 即本机架构，交叉编译不生效。
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
 # 用 python:3.13-slim（glibc）而不是 Alpine：ONNX Runtime 的官方 wheel 按
 # manylinux 发布，musl 下没有可直接安装的版本。Go 二进制仍是 CGO_ENABLED=0，
 # 静态产物可以原样跑在这个 Debian 基座上。
-FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 
 # pip 自带的 _vendor 副本（msgpack / urllib3）会被 Trivy 当作可修复高危，
 # 升级 pip 到固定版本才能消掉。pip 26.3 vendor 的 setuptools 仍是 70.3.0，
@@ -53,7 +53,7 @@ RUN python3 -m pip install --no-cache-dir --disable-pip-version-check --upgrade 
 # 时区仍用 Go 自带的 zoneinfo.zip（见下），不额外安装 tzdata。
 # 基础镜像按 digest 固定，Debian 的补丁包不会自动进来；先 upgrade 再装
 # 运行时依赖，避免镜像长期停在带已知漏洞的 zlib/libssl 版本。
-RUN apt-get update \
+RUN apt-get -o APT::Update::Error-Mode=any update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
