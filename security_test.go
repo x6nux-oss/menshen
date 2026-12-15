@@ -4,8 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
+	"menshen/internal/config"
 	"menshen/internal/testutil"
 )
 
@@ -109,4 +113,45 @@ func TestBrowserEndpointRateLimits(t *testing.T) {
 			t.Fatalf("/healthz 第 %d 次被限流", i+1)
 		}
 	}
+}
+
+func TestProxyClientsHaveSeparateRateLimits(t *testing.T) {
+	t.Setenv("MENSHEN_CLIENT_IP_HEADER", "")
+	if err := os.Unsetenv("MENSHEN_CLIENT_IP_HEADER"); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(filename, []byte("client_ip_header: CF-Connecting-IP\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadModelDownload(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, bot := testutil.NewTestRegistry(t, nil)
+	bot.Cfg.ClientIPHeader = cfg.ClientIPHeader
+	router := webRouter{reg: registry, sh: bot.Shared, admin: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+	})}
+	var clients sync.WaitGroup
+	for client := 1; client <= 32; client++ {
+		clients.Go(func() {
+			for attempt := range adminLoginPerMinute + 1 {
+				request := httptest.NewRequest(http.MethodGet, "/admin/login/sample", nil)
+				request.RemoteAddr = "127.0.0.1:9999"
+				request.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", client))
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				want := http.StatusOK
+				if attempt == adminLoginPerMinute {
+					want = http.StatusTooManyRequests
+				}
+				if response.Code != want {
+					t.Errorf("client %d attempt %d: status %d, want %d", client, attempt, response.Code, want)
+					return
+				}
+			}
+		})
+	}
+	clients.Wait()
 }

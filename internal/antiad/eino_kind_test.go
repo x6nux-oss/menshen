@@ -216,6 +216,13 @@ func TestGeminiRequestTranslation(t *testing.T) {
 	}
 }
 
+func TestGeminiEmptyCandidates(t *testing.T) {
+	reply, err := geminiReply([]byte(`{"candidates":[]}`))
+	if err != nil || !json.Valid(reply) {
+		t.Fatalf("空候选响应 = %s, %v", reply, err)
+	}
+}
+
 // TestGeminiSchemaNullable：可空类型数组摊平成 type + nullable。
 func TestGeminiSchemaNullable(t *testing.T) {
 	out := geminiSchema(json.RawMessage(`{"type":["string","null"],"description":"x"}`))

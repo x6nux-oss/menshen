@@ -12,6 +12,7 @@
     "build:miniapp": "rsbuild build -c rsbuild.config.ts",
     "build:admin": "rsbuild build -c rsbuild.admin.config.ts",
     "build": "tsc -b && npm run build:miniapp && npm run build:admin",
+    "check:dist": "node scripts/check-dist.mjs",
     "lint": "oxlint",
     "typecheck": "tsc -b",
     "test": "vitest run",

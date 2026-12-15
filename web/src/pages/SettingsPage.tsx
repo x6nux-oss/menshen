@@ -99,7 +99,7 @@ const MODEL_ROWS: { which: ModelWhich; key: string; label: string; hint: string 
     which: 'rule',
     key: 'antiad_rule_model',
     label: '规则发现模型（AI 必封规则）',
-    hint: '留空 = 复判模型列表里第一个 OpenAI 兼容模型',
+    hint: '留空 = 复判模型列表里第一个可用且支持工具调用的模型',
   },
 ]
 
@@ -619,9 +619,7 @@ export function SettingsPage() {
               value={modelDraft}
               onChange={(event) => setModelDraft(event.target.value)}
             />
-            <FieldHint>
-              形如 上游名/模型ID；留空 = 复判模型列表里第一个 OpenAI 兼容模型
-            </FieldHint>
+            <FieldHint>形如 上游名/模型ID；{editingModelRow?.hint}</FieldHint>
           </>
         ) : (
           <>

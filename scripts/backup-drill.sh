@@ -5,6 +5,7 @@
 #
 # 用法：先 `go build -o menshen .`，然后 `scripts/backup-drill.sh`。
 set -eu
+unset MENSHEN_DB_PATH MENSHEN_ARCHIVE_DIR
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BIN=${BIN:-$root/menshen}

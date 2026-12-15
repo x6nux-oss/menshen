@@ -396,7 +396,7 @@ func StopRuleDiscovery(sh *core.Shared) bool {
 
 // ruleAgentModelHint 是显式模型配置出错时给管理员的指路文案。
 const ruleAgentModelHint = "请在「全局设置 → 默认模型 → 规则发现模型」里改选，" +
-	"或清空它以回退到复判模型列表的第一个 OpenAI 兼容模型"
+	"或清空它以回退到复判模型列表的第一个可用且支持工具调用的模型"
 
 // pickRuleAgentModel 选择本轮规则发现的模型。
 //

@@ -340,8 +340,7 @@ CREATE TABLE IF NOT EXISTS profile_shapes (
   created_at INTEGER NOT NULL
 );
 
--- 申诉单：一个用户对一个 bot 的一次申诉。状态机见 docs/superpowers/specs
--- 的 §1.5；同一人同一 bot 同时只能有一张未结单。
+-- 申诉单：一个用户对一个 bot 的一次申诉；同一人同一 bot 同时只能有一张未结单。
 CREATE TABLE IF NOT EXISTS appeals (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   bot_id       INTEGER NOT NULL,

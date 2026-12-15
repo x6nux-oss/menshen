@@ -14,7 +14,7 @@
  * 本 Worker、token 填 API_TOKEN，即可调用本账号的 Workers AI —— 真实
  * Cloudflare 凭据不出 Worker，调用方也拿不到。模型不限，clef 只是其中之一。
  *
- * 单文件、零依赖。部署与用法见同目录 README.md 与 docs/clef-gateway.md。
+ * 单文件、零依赖。部署与用法见同目录 README.md。
  */
 
 // Workers AI 内部错误码 → HTTP 状态码（官方 Errors 表）。

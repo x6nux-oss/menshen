@@ -188,6 +188,35 @@ func TestMissingFileWithoutEnvStillFails(t *testing.T) {
 	}
 }
 
+func TestClientIPHeaderConfiguration(t *testing.T) {
+	for _, check := range []struct {
+		name, file, env, want string
+		setEnv                bool
+	}{
+		{name: "default"},
+		{name: "file", file: "CF-Connecting-IP", want: "CF-Connecting-IP"},
+		{name: "environment", env: " X-Real-IP ", setEnv: true, want: "X-Real-IP"},
+		{name: "override", file: "CF-Connecting-IP", env: "X-Real-IP", setEnv: true, want: "X-Real-IP"},
+		{name: "clear", file: "CF-Connecting-IP", setEnv: true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			t.Setenv("MENSHEN_CLIENT_IP_HEADER", check.env)
+			if !check.setEnv {
+				if err := os.Unsetenv("MENSHEN_CLIENT_IP_HEADER"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := Load(writeConfig(t, "client_ip_header: \""+check.file+"\"\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ClientIPHeader != check.want {
+				t.Fatalf("ClientIPHeader = %q, want %q", cfg.ClientIPHeader, check.want)
+			}
+		})
+	}
+}
+
 // TestTGAPIDefaults：tg_api_id/tg_api_hash 不配时走内置默认值（入群时间
 // 回查默认可用）；配了就用自己的；配 0 或空串则关闭这一项。
 func TestTGAPIDefaults(t *testing.T) {

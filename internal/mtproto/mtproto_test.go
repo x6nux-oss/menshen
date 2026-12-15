@@ -22,7 +22,11 @@ func TestParticipantDate(t *testing.T) {
 			Left: false, Peer: &tg.PeerUser{UserID: 3}, Date: 300}, 3, 300, true},
 		{"banned-left", &tg.ChannelParticipantBanned{
 			Left: true, Peer: &tg.PeerUser{UserID: 4}, Date: 400}, 0, 0, false},
+		{"banned-non-user", &tg.ChannelParticipantBanned{
+			Peer: &tg.PeerChannel{ChannelID: 6}, Date: 600}, 0, 0, false},
 		{"creator-no-date", &tg.ChannelParticipantCreator{UserID: 5}, 0, 0, false},
+		{"left-no-date", &tg.ChannelParticipantLeft{Peer: &tg.PeerUser{UserID: 7}}, 0, 0, false},
+		{"unknown", nil, 0, 0, false},
 	}
 	for _, c := range cases {
 		uid, ts, ok := participantDate(c.p)

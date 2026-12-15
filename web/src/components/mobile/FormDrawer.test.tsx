@@ -13,7 +13,8 @@ describe('FormDrawer', () => {
         <input aria-label="chat_id" />
       </FormDrawer>,
     )
-    expect(screen.getByText('添加群')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '添加群' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '添加群', level: 2 })).toBeInTheDocument()
     expect(screen.getByLabelText('chat_id')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '提交' }))
@@ -62,5 +63,31 @@ describe('FormDrawer', () => {
     )
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('动态标题与多实例各自关联名称', () => {
+    const view = render(
+      <>
+        <FormDrawer open onClose={() => {}} title={<span>添加 <strong>群</strong></span>}>
+          <input />
+        </FormDrawer>
+        <FormDrawer open onClose={() => {}} title="编辑群"><input /></FormDrawer>
+      </>,
+    )
+    const dialogs = screen.getAllByRole('dialog', { hidden: true })
+    expect(dialogs).toHaveLength(2)
+    expect(dialogs[0]).toHaveAccessibleName('添加 群')
+    expect(dialogs[1]).toHaveAccessibleName('编辑群')
+    expect(dialogs[0].getAttribute('aria-labelledby')).not.toBe(dialogs[1].getAttribute('aria-labelledby'))
+
+    for (let index = 0; index < 30; index++) {
+      view.rerender(
+        <FormDrawer open pending onClose={() => {}} title={`群 ${index}`}>
+          <input />
+        </FormDrawer>,
+      )
+      expect(screen.getByRole('dialog', { name: `群 ${index}` })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled()
+    }
   })
 })

@@ -10,7 +10,7 @@
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from '../ui/button'
-import { Sheet, SheetClose, SheetContent } from '../ui/sheet'
+import { Sheet, SheetClose, SheetContent, SheetTitle } from '../ui/sheet'
 
 export interface FormDrawerProps {
   open: boolean
@@ -46,7 +46,7 @@ export function FormDrawer({
     >
       <SheetContent side="bottom" hideClose className="p-0 pb-[env(safe-area-inset-bottom)]">
         <div className="flex items-center px-4 pt-4 pb-4">
-          <h2 className="flex-1 text-[17px] leading-tight font-semibold">{title}</h2>
+          <SheetTitle className="flex-1 text-[17px] leading-tight font-semibold">{title}</SheetTitle>
           <SheetClose
             render={
               <button

@@ -308,6 +308,8 @@ func assign(c *Config, key, val string) error {
 		c.LocalModelsThreads = threads
 	case "public_url":
 		c.PublicURL = strings.TrimRight(val, "/")
+	case "client_ip_header":
+		c.ClientIPHeader = strings.TrimSpace(val)
 	case "metrics_token":
 		c.MetricsToken = val
 	case "pprof_enabled":

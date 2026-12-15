@@ -50,7 +50,7 @@ func TestOpenEnablesIncrementalVacuum(t *testing.T) {
 	}
 }
 
-func TestReclaimSpaceOnFreshDB(t *testing.T) {
+func TestReclaimSpaceAfterDelete(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	s, err := Open(path)
 	if err != nil {
@@ -59,5 +59,20 @@ func TestReclaimSpaceOnFreshDB(t *testing.T) {
 	defer s.Close()
 	if _, err := s.ReclaimSpace(); err != nil {
 		t.Fatalf("ReclaimSpace: %v", err)
+	}
+	if _, err := s.Write.Exec(`CREATE TABLE scratch (payload BLOB);
+		INSERT INTO scratch VALUES (zeroblob(1048576)); DELETE FROM scratch`); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.SpaceStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.ReclaimSpace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.FreePages >= before.FreePages || after.PageCount >= before.PageCount {
+		t.Fatalf("未回收空闲页: before=%+v after=%+v", before, after)
 	}
 }

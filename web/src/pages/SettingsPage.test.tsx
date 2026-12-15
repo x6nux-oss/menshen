@@ -207,12 +207,10 @@ describe('SettingsPage 特殊卡', () => {
 
     const row = screen.getByRole('button', { name: /规则发现模型（AI 必封规则）/ })
     expect(within(row).getByText('demo/gpt-5-mini')).toBeInTheDocument()
-    expect(screen.getByText('留空 = 复判模型列表里第一个 OpenAI 兼容模型')).toBeInTheDocument()
+    expect(screen.getByText(/留空.*复判模型.*支持工具调用/)).toBeInTheDocument()
 
     fireEvent.click(row)
-    expect(
-      await screen.findByText('形如 上游名/模型ID；留空 = 复判模型列表里第一个 OpenAI 兼容模型'),
-    ).toBeInTheDocument()
+    expect(await screen.findByText(/上游名\/模型ID.*支持工具调用/)).toBeInTheDocument()
   })
 
   it('规则发现模型：抽屉快选 chip，保存写 set scope=global', async () => {
