@@ -311,7 +311,8 @@ type Sticker struct {
 
 // TextQuote 是用户手动选中的引文片段。
 type TextQuote struct {
-	Text string `json:"text"`
+	Text      string    `json:"text"`
+	RichTexts *RichText `json:"rich_texts"`
 }
 
 // ExternalReplyInfo 是回复其它聊天里的消息时 TG 给的原消息摘要。
@@ -439,6 +440,7 @@ func (t *RichText) UnmarshalJSON(b []byte) error {
 			Cashtag         string             `json:"cashtag"`
 			BotCommand      string             `json:"bot_command"`
 			AnchorName      string             `json:"anchor_name"`
+			Expression      string             `json:"expression"`
 			AlternativeText string             `json:"alternative_text"`
 			Button          *RichMessageButton `json:"button"`
 		}
@@ -450,7 +452,7 @@ func (t *RichText) UnmarshalJSON(b []byte) error {
 		}
 		for _, s := range []string{node.URL, node.Username, node.PhoneNumber,
 			node.EmailAddress, node.BankCardNumber, node.Hashtag, node.Cashtag,
-			node.BotCommand, node.AnchorName, node.AlternativeText} {
+			node.BotCommand, node.AnchorName, node.Expression, node.AlternativeText} {
 			t.add(s)
 		}
 		if node.Button != nil {

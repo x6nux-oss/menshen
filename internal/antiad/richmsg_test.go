@@ -63,6 +63,23 @@ func TestMsgTextRichMessage(t *testing.T) {
 	}
 }
 
+func TestRichQuoteAttribution(t *testing.T) {
+	var message tg.Message
+	if err := json.Unmarshal([]byte(`{"text":"看看","external_reply":{"chat":{"id":-10}},
+		"quote":{"text":"","rich_texts":["广告",{"type":"bold","text":"链接"},{"type":"mathematical_expression","expression":"2+2=5"}]}}`), &message); err != nil {
+		t.Fatal(err)
+	}
+	const withQuote = "看看\n<quote>广告 链接 2+2=5</quote>"
+	if got := judgingText(&message); got != withQuote {
+		t.Errorf("外部引文应进入判定，得到 %q", got)
+	}
+	message.ExternalReply = nil
+	message.ReplyToMessage = testutil.GroupMsg(-100, 55, 1, "未选中的内容")
+	if displayText(&message) != withQuote || judgingText(&message) != message.Text {
+		t.Error("群内引文应只留底选中片段，不归属回复者")
+	}
+}
+
 // TestMsgTextNewPayloads：这些载荷字段的文字全由发送方填写，解码时丢掉
 // 任何一类都等于开了一条不写正文也能投放的通道，必须都进正文。
 func TestMsgTextNewPayloads(t *testing.T) {

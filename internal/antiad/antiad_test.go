@@ -647,6 +647,30 @@ func TestGroupQuoteNotJudged(t *testing.T) {
 	}
 }
 
+func TestExternalQuoteForcesReviewOnClean(t *testing.T) {
+	bot, _ := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, bot, -100)
+	_, reviewCalls := fakeAIWith(t, bot,
+		soReplySev("clean", 1, "none", "message", 0),
+		llmReply(true, 0.9, "promo", "message"))
+
+	message := testutil.GroupMsg(-100, 42, 8, "绝了")
+	message.ExternalReply = &tg.ExternalReplyInfo{Chat: &tg.Chat{ID: -100999, Title: "某频道"}}
+	message.Quote = &tg.TextQuote{Text: "完整版下方看，点击频道入口"}
+	HandleGroupMessage(bot, message)
+	waitIdle(t, bot)
+
+	if calls := reviewCalls.Load(); calls != 1 {
+		t.Fatalf("外部引用应触发复判，实际复判 %d 次", calls)
+	}
+	if rows := countRows(t, bot, "SELECT COUNT(*) FROM ai_log WHERE endpoint='chat' AND instr(input,?)>0", message.Quote.Text); rows != 1 {
+		t.Fatalf("复判应收到引文，实际 %d 条", rows)
+	}
+	if verdict, _, _ := logRow(t, bot); verdict != "ad" {
+		t.Fatalf("应采信复判的广告结论，实际 %q", verdict)
+	}
+}
+
 // TestChannelQuoteNotRecorded：引用本群里频道（或匿名管理员代表的群本身）
 // 发的帖子时，引用段断了 —— 它不是引用者写的内容。成员回复一条频道广告，
 // 那段广告不该落进他自己的留底：留底喂给复查与 recent_context，之后会被

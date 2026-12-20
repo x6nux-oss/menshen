@@ -125,8 +125,12 @@ func quotedInfo(m *tg.Message) *adQuotedInfo {
 		}
 	}
 
-	if m.Quote != nil && m.Quote.Text != "" {
-		q.Text = m.Quote.Text
+	if quote := m.Quote; quote != nil {
+		if rich := quote.RichTexts.Line(); rich != "" {
+			q.Text = rich
+		} else if quote.Text != "" {
+			q.Text = quote.Text
+		}
 	}
 	if q.Text == "" {
 		return nil
