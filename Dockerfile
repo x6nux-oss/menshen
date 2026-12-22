@@ -18,7 +18,7 @@ RUN test -f /internal/panel/webdist/public.html
 # 是给本地 `docker buildx build --platform linux/arm64` 省掉模拟编译的开销。
 # 本地 docker build / compose 构建时（BuildKit，Docker 23+ 默认）这几个值
 # 即本机架构，交叉编译不生效。
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
