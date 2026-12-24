@@ -109,25 +109,28 @@ func TestMuteConfFloor(t *testing.T) {
 	}
 }
 
-// TestShortMuteRespectsFloor：仅删除档的 5 分钟短禁言也是禁言，同样过
-// 禁言置信度下限。默认档位本来就 ≥75%，这条只在 bool 模式把低置信结论
-// 放进删除档时才起作用。
+// TestShortMuteRespectsFloor：仅删除档的 5 分钟短禁言也要过禁言置信度下限。
 func TestShortMuteRespectsFloor(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
 	if err := b.PutBotSetting(b.BotID(), "antiad_short_mute", "1"); err != nil {
 		t.Fatal(err)
 	}
+	setGlobal(t, b, "antiad_bool_verdict", "0")
+	setGlobal(t, b, "antiad_mute_conf", "80")
 	snap := b.Cache.Snap()
 	conf := testutil.ChatConfOf(t, b, -100)
 
-	low := planAction(b, snap, conf, false, adVerdict{IsAd: true, Confidence: 0.5, Kind: "promo"})
-	if low.Short {
+	low := planAction(b, snap, conf, true, adVerdict{IsAd: true, Confidence: 0.76, Kind: "promo"})
+	if low.Short || !low.Delete {
 		t.Errorf("低置信的仅删除档不该附短禁言: %+v", low)
 	}
-	ok := planAction(b, snap, conf, false, adVerdict{IsAd: true, Confidence: 0.9, Kind: "promo"})
+	ok := planAction(b, snap, conf, true, adVerdict{IsAd: true, Confidence: 0.8, Kind: "promo"})
 	if !ok.Short || ok.Name != "deleted" {
 		t.Errorf("置信度够的仅删除档应附短禁言: %+v", ok)
+	}
+	if act := planAction(b, snap, conf, false, adVerdict{IsAd: true, Confidence: 1, Kind: "scam"}); act != (adAction{Name: "none"}) {
+		t.Errorf("老成员未经复判不能处置: %+v", act)
 	}
 }
 

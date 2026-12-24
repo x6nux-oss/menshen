@@ -80,21 +80,21 @@ func logConfidence(v adVerdict) float64 {
 //     （初判 / 规则命中 / 内容哈希）；没有 Prior（初判失败、复判独跑）时 so 列为空。
 //   - 没走复判：这条结论本身就是初判级结论，so 列记它，llm 列为空。
 func stageJSON(v adVerdict) (soJSON, llmJSON string) {
-	if strings.Contains(v.Decider, "llm") {
-		if v.Prior != nil {
-			if b, err := json.Marshal(v.Prior); err == nil {
-				soJSON = string(b)
-			}
+	if v.Prior != nil {
+		if b, err := json.Marshal(v.Prior); err == nil {
+			soJSON = string(b)
 		}
+	}
+	if strings.Contains(v.Decider, "llm") {
 		if b, err := json.Marshal(v.stage("llm")); err == nil {
 			llmJSON = string(b)
 		}
-		return soJSON, llmJSON
+	} else if v.Prior == nil {
+		if b, err := json.Marshal(v.stage(initialStageName(v.Decider))); err == nil {
+			soJSON = string(b)
+		}
 	}
-	if b, err := json.Marshal(v.stage(initialStageName(v.Decider))); err == nil {
-		soJSON = string(b)
-	}
-	return soJSON, ""
+	return soJSON, llmJSON
 }
 
 // BumpAdHits 调整历史命中数。delta 为负时不低于 0。

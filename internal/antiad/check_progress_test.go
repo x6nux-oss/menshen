@@ -7,6 +7,28 @@ import (
 	"menshen/internal/testutil"
 )
 
+func TestCheckVeteranAdRequiresConfirmation(t *testing.T) {
+	bot, fake := testutil.NewTestBot(t, 1)
+	testutil.EnableAntiad(t, bot, -100)
+	fakeAIWith(t, bot, soReply("ad", 0.99, "scam", "message"), "{}")
+	if _, err := bot.Store.Write.Exec(`INSERT INTO group_members
+		(chat_id,user_id,joined_at,first_seen,msg_count) VALUES (-100,555,1,1,500)`); err != nil {
+		t.Fatal(err)
+	}
+	recordMessage(bot, -100, 1, 555, "群里有人发过这个链接吗？", 1700000000, "")
+	cmd := testutil.GroupMsg(-100, 777, 9, "/check")
+	cmd.ReplyToMessage = testutil.GroupMsg(-100, 555, 1, "群里有人发过这个链接吗？")
+	HandleGroupMessage(bot, cmd)
+	waitIdle(t, bot)
+	edits := checkEdits(fake)
+	if len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "复查失败") {
+		t.Fatalf("复判失败不能直接采信老成员的广告初判：%v", edits)
+	}
+	if fake.CountCalls("deleteMessage") != 1 || fake.CountCalls("restrictChatMember") != 0 {
+		t.Fatal("复判失败时只能删除 /check 命令，不应处罚老成员")
+	}
+}
+
 // TestCheckShowsModelWithoutUpstreamPrefix：/check 卡片上的模型名要剥掉
 // 上游前缀 —— <上游名>/<模型ID> 是内部路由与流水口径（换模型校准阈值时
 // 要知道是谁答的），发给群里的卡片只该有模型 ID。上游名保证不含 /

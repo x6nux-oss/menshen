@@ -225,7 +225,7 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 	// （管理员与白名单不在此规则范围内）、一切护栏与送检之前。
 	//
 	// enforce 规则命中即按最高档处置，动作与人工标记广告同一档；非 enforce
-	// 的命中不在这里处置 —— 它稍后走先删后判专线：立即删除 + 临时禁言，
+	// 的命中不在这里处置 —— 稍后由判定 worker 按资历决定是否先行处置，
 	// 跳过 systemone，直接交大模型复判定案（见 buildState 的 matched_rules
 	// 与 judgeAndAct）。命中计数对所有规则都记。
 	if hits := MatchRules(snap, judgingText(m)); len(hits) > 0 {
@@ -265,8 +265,7 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 	// 之后说的话当成上下文。
 	state := buildState(b, snap, m, profile)
 
-	// 必封规则（非强制）命中：不等 systemone，立即进判定 worker 先删后判
-	// ——删除 + 临时禁言，大模型定案（复判正常会自动解除）。与哈希命中
+	// 必封规则（非强制）命中：不等 systemone，直接交大模型定案。与哈希命中
 	// 一样不占群送检额度：规则是经过全库零误封测试的高精度形态。
 	if len(state.MatchedRules) > 0 {
 		if !b.AdSubmit(func() { judgeAndAct(b, snap, conf, m, profile, state) }) {
@@ -279,11 +278,10 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 		return
 	}
 
-	// 同样的内容此前已判为消息级广告：不送检、不占本群送检额度，直接删，
-	// 禁言交给复判模型——必须排在护栏之前。
+	// 同样的内容此前已判为消息级广告：跳过初判、不占本群送检额度。
 	if text != "" {
 		if h, ok := lookupAdHash(b, text); ok {
-			if !b.AdSubmit(func() { hashHit(b, snap, conf, m, profile, state, h, text) }) {
+			if !b.AdSubmit(func() { hashHit(b, snap, conf, m, state, h, text) }) {
 				slog.Warn("反广告：判定队列已满，哈希命中未处置", "chat", m.Chat.ID, "uid", m.From.ID)
 			}
 			return
@@ -327,11 +325,7 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 
 // judgeAndAct 是判定与处置，跑在判定 worker 上。
 //
-// 先删后判：初判（systemone）一出结论就先动手——删消息、要罚的先临时禁言
-// （tempMute），再把大模型复判投进**单独的**复判队列，定案后补正式处罚、
-// 连带删除与告警。大模型再慢，广告也不会一直挂在群里，发广告的人也发不了
-// 下一条。初判低于采信线、要罚、或命中了必封规则证据（matched_rules）时
-// 才复判（needReview / forceReview）。
+// 老成员的广告初判只送复判，不先行处置；新人按初判线决定是否先删、临时禁言。
 //
 // 进程退出时不等待在飞的判定：它们最长几十秒，且并发有上限，全部只会
 // 写自己的流水。store 关闭后写操作返回错误而非 panic（database/sql
@@ -378,8 +372,7 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 	enrichLinkPreviews(b, snap, conf, m, &state)
 
 	// 必封规则命中时不跑 systemone：规则本身就是初判（启用前经过全库
-	// 零误封测试），直接用规则作为 prior 交给大模型复判定案。命中就先删
-	// + 临时禁言，不必等一次初判往返；没有复判模型时才按处置矩阵定案。
+	// 零误封测试），直接用规则作为 prior 交给大模型复判定案。
 	ruleHit := len(state.MatchedRules) > 0
 	var v adVerdict
 	if ruleHit {
@@ -403,7 +396,7 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 	// 只给个位数到二十几的置信度），而复判模型对这种形态的把握远高于初判，
 	// 值得多问一次。下限因此只约束先行动作，不再决定复判与否。
 	floor := snap.BotSettingInt(b.BotID(), "antiad_so_floor", store.DefaultSoFloor)
-	belowFloor := v.IsAd && v.Confidence*100 < float64(floor)
+	belowFloor := !v.Planned && v.IsAd && v.Confidence*100 < float64(floor)
 	floorConf := v.Confidence * 100
 	// floorNote 由 finish 补进流水理由：复判成功时理由会被复判自己的判词
 	// 覆盖，不在这里补一句，事后回看就不知道下限曾拦过一次。
@@ -427,7 +420,14 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 		}
 		actOnVerdict(b, snap, conf, m, profile, v, pre, preNote, text)
 	}
-	act := botSenderAction(m, planAction(b, snap, conf, isNewbie(b, snap, profile), v))
+	newbie := isNewbie(b, snap, profile)
+	if !newbie && v.IsAd && !v.Planned {
+		reviewVeteranAd(b, snap, m, state, v, func(final adVerdict) {
+			finish(final, adAction{}, "")
+		})
+		return
+	}
+	act := botSenderAction(m, planAction(b, snap, conf, newbie, v))
 	// 规则命中时必须过大模型复判（systemone 已被跳过）；其余沿用采信线与
 	// 要罚才复判。
 	//
@@ -492,6 +492,29 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 			v.Reason = "（复判队列已满，仅采信 systemone 初判）" + v.Reason
 		}
 		finish(v, pre, preNote)
+	}
+}
+
+func reviewVeteranAd(b *core.Bot, snap *store.Snapshot, m *tg.Message, state adState,
+	prior adVerdict, finish func(adVerdict)) {
+	fail := func(final adVerdict, why string) {
+		slog.Warn("反广告：老成员未经复判确认，未处置", "chat", m.Chat.ID, "uid", m.From.ID, "why", why)
+		final.Reason = why
+		logAd(b, m, mergeReview(prior, final), "none", "老成员未经复判确认，未处置")
+	}
+	if !hasLLM(b, snap) {
+		fail(adVerdict{}, "未配置复判模型")
+		return
+	}
+	if !b.AdReview(func() {
+		final, err := judgeLLM(b, snap, state, prior, llmSystemPrompt)
+		if err != nil {
+			fail(final, "大模型复判失败："+core.TruncateRunes(err.Error(), 120))
+			return
+		}
+		finish(mergeReview(prior, final))
+	}) {
+		fail(adVerdict{}, "复判队列已满")
 	}
 }
 

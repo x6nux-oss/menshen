@@ -261,8 +261,10 @@ const llmSystemPrompt = "You are the anti-ad reviewer for Telegram groups. The u
 	"Key points:\n" +
 	"1. An account that just joined (small age_hours) and has barely posted (small msgs_in_group) " +
 	"sending links, contact details or prices is markedly more suspicious.\n" +
-	"2. A long-active member (large age_hours, large msgs_in_group) sharing links is usually normal " +
-	"conversation.\n" +
+	"2. When the top-level established_member flag is true, give this long-standing group member " +
+	"the benefit of the doubt. Check recent_context: sharing links, discussing prices, recommendations " +
+	"and jokes are normal unless there is clear evidence of promotion, solicitation, scam or abuse. " +
+	"If ambiguous, return is_ad=false rather than a precautionary mute.\n" +
 	"3. age_known=false means the join time is unknown; treat the account as an ordinary member and do " +
 	"not raise suspicion for that reason.\n" +
 	"4. Forms listed in known_false_positives have been confirmed normal by admins and must not be " +
@@ -384,6 +386,9 @@ const llmSystemPrompt = "You are the anti-ad reviewer for Telegram groups. The u
 	"unsure.\n" +
 	"18.3 When the account itself is an ad account (scope=account), or this person has a history of " +
 	"judged ads in this group (prior_ad_hits>0), always mute \"forever\".\n" +
+	"18.4 Exception to 18.1-18.3: for established_member=true, use mute=\"none\" for ordinary " +
+	"promotion. Prior hits alone do not establish intent. Still act on clear high-harm ads such as " +
+	"scams, porn solicitation and gambling.\n" +
 	"Output only a single JSON object, with no explanatory text:\n" +
 	`{"is_ad":true|false,` +
 	`"kind":"none|crypto|porn|porn_bait|gambling|scam|promo|spam_flood",` +

@@ -276,6 +276,9 @@ func judgeLLM(b *core.Bot, snap *store.Snapshot, st adState, prior adVerdict,
 	payload := map[string]any{
 		"state": st,
 	}
+	if sysPrompt == llmSystemPrompt {
+		payload["established_member"] = !isNewbie(b, snap, st.Sender)
+	}
 	// prior_verdict 只传内容哈希那一档：它不是模型的意见，是本服务自己的
 	// 账本（同样的内容此前已判为广告），对复判是硬证据。
 	//
@@ -503,6 +506,9 @@ func judgeBoth(b *core.Bot, snap *store.Snapshot, st adState,
 	case soErr != nil && llmErr != nil:
 		return adVerdict{}, fmt.Errorf("systemone: %v; llm: %v", soErr, llmErr)
 	case llmErr != nil:
+		if llmPrompt == llmSystemPrompt && so.IsAd && !isNewbie(b, snap, st.Sender) {
+			return adVerdict{}, llmErr
+		}
 		// 复查同理：低于采信线的初判不因为大模型没跑成就变成可处置的。
 		if demoteUnconfirmed(b, snap, &so, "大模型复查失败："+llmErr.Error()) {
 			slog.Warn("反广告：大模型复查失败且初判低于采信线，按未定放行",
@@ -519,13 +525,7 @@ func judgeBoth(b *core.Bot, snap *store.Snapshot, st adState,
 	// 以大模型为准（两模型独立判定，复判不再看到初判的结论 —— 见
 	// judgeLLM 的 prior_verdict 说明），但两方结论都要留在
 	// reason 里：复查的价值正在于让人看见两个模型是否一致。
-	final := llm
-	final.Decider = "systemone+llm"
-	// 初判那一级挂上来，与复判分开落库/展示（见 verdictStage）。
-	stg := so.stage("so")
-	final.Prior = &stg
-	final.Cost = llm.Cost + so.Cost
-	final.Usage = billing.MergeUsage(llm.Usage, so.Usage)
+	final := mergeReview(so, llm)
 	agree := "一致"
 	if so.IsAd != llm.IsAd {
 		agree = "分歧"
@@ -618,7 +618,13 @@ func review(b *core.Bot, snap *store.Snapshot, st adState, prior adVerdict, sysP
 		prior.Usage = billing.MergeUsage(prior.Usage, llm.Usage)
 		return prior
 	}
-	llm.Decider = prior.Decider + "+llm"
+	return mergeReview(prior, llm)
+}
+
+func mergeReview(prior, llm adVerdict) adVerdict {
+	if llm.Decider != "" {
+		llm.Decider = prior.Decider + "+llm"
+	}
 	// 初判那一级的原始结论挂上来：定档仍以复判为准，但两级要分开落库与
 	// 展示（见 verdictStage），复判不得把它覆盖掉。
 	stg := prior.stage(initialStageName(prior.Decider))

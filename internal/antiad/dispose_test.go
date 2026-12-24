@@ -131,8 +131,9 @@ func TestReviewCleanKeepsOtherMute(t *testing.T) {
 	}
 }
 
-// TestConfidentOldMemberSkipsReview：初判有把握又不用禁言的（老成员只删）不复判。
-func TestConfidentOldMemberSkipsReview(t *testing.T) {
+// TestConfidentOldMemberStillReviewed：老成员即使初判有把握也一律交复判，
+// 且复判前不先删不先禁；复判确认普通广告后只删本条。
+func TestConfidentOldMemberStillReviewed(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
 	_, llmN := fakeAIWith(t, b, soReplySev("ad", 0.95, "promo", "message", 1),
@@ -142,11 +143,14 @@ func TestConfidentOldMemberSkipsReview(t *testing.T) {
 
 	HandleGroupMessage(b, testutil.GroupMsg(-100, 42, 7, "广告"))
 	waitIdle(t, b)
-	if llmN.Load() != 0 {
-		t.Errorf("老成员高置信只删不禁，不该复判（复判 %d 次）", llmN.Load())
+	if llmN.Load() != 1 {
+		t.Errorf("老成员的广告一律过复判，复判 %d 次", llmN.Load())
 	}
 	if fake.CountCalls("deleteMessage") != 1 || fake.CountCalls("restrictChatMember") != 0 {
 		t.Error("老成员应只删不禁")
+	}
+	if _, action, _ := logRow(t, b); action != "deleted" {
+		t.Errorf("action = %q，期望 deleted", action)
 	}
 }
 
@@ -188,7 +192,7 @@ func TestAlbumDeletedAsWhole(t *testing.T) {
 	testutil.EnableAntiad(t, b, -100)
 	fakeAIWith(t, b, soReply("ad", 0.97, "promo", "message"), llmReply(true, 0.97, "promo", "message"))
 	b.Store.Write.Exec(`INSERT INTO group_members (chat_id,user_id,joined_at,first_seen,msg_count)
-		VALUES (-100,42,1,1,500)`) // 老成员：只删不禁，不牵扯复判
+		VALUES (-100,42,1,1,500)`)
 
 	first := testutil.GroupMsg(-100, 42, 10, "")
 	first.MediaGroupID = "alb"
@@ -408,22 +412,17 @@ func TestShortMuteOnDeletedTier(t *testing.T) {
 	if err := b.PutBotSetting(b.BotID(), "antiad_short_mute", "1"); err != nil {
 		t.Fatal(err)
 	}
-	_, llmN := fakeAIWith(t, b, soReplySev("ad", 0.95, "promo", "message", 1),
+	soN, llmN := fakeAIWith(t, b, soReplySev("ad", 0.80, "promo", "message", 1),
 		llmReply(true, 0.95, "promo", "message"))
+	setGlobal(t, b, "antiad_so_trust", "80")
+	setGlobal(t, b, "antiad_bool_verdict", "0")
 
-	// 老人（发言 50 条、100 小时前进群）高置信：矩阵给删除，不触发复判。
-	// 时间基准用消息自带的 Date（1700000000）：用 time.Now() 会算出进群
-	// 时间在未来，AgeHours 归零反而变回新人。
-	const msgDate = int64(1700000000)
-	if _, err := b.Store.Write.Exec(`INSERT INTO group_members
-		(chat_id,user_id,joined_at,first_seen,msg_count,last_msg_at,ad_hits)
-		VALUES (-100,42,?,?,50,0,0)`,
-		msgDate-100*3600, msgDate-100*3600); err != nil {
-		t.Fatal(err)
-	}
 	HandleGroupMessage(b, testutil.GroupMsg(-100, 42, 7, "日入过万 私聊"))
 	waitIdle(t, b)
 
+	if soN.Load() != 1 {
+		t.Errorf("初判应照常跑一次，得到 %d 次", soN.Load())
+	}
 	if n := fake.CountCalls("deleteMessage"); n != 1 {
 		t.Fatalf("应删除消息，实际 %d 次", n)
 	}
@@ -455,7 +454,7 @@ func TestShortMuteOnDeletedTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := fake.CountCalls("restrictChatMember")
-	HandleGroupMessage(b, testutil.GroupMsg(-100, 42, 8, "日入过万 私聊"))
+	HandleGroupMessage(b, testutil.GroupMsg(-100, 42, 8, "日入过万 私聊 第二条"))
 	waitIdle(t, b)
 	if after := fake.CountCalls("restrictChatMember"); after != before {
 		t.Errorf("开关关闭时不该禁言，多出 %d 次", after-before)

@@ -139,6 +139,9 @@ func muteSkippedBanned(note string) bool {
 // planAction 按判定结论与本群设置定处置：禁言档在封禁模式下改为封禁出群；
 // 仅删除档可选附短时禁言（antiad_short_mute）。
 func planAction(b *core.Bot, snap *store.Snapshot, conf store.BotChat, newbie bool, v adVerdict) adAction {
+	if !newbie && !v.Planned {
+		return adAction{Name: "none"}
+	}
 	act := withPunish(decideAction(b, snap, newbie, v), snap.BanMode(conf))
 	// 短禁言也是禁言，同样要过禁言置信度下限：低置信的结论只删不禁，
 	// 没必要让一个可能清白的人 5 分钟发不了言。默认档位本就 ≥75%，

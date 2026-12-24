@@ -113,8 +113,8 @@ func plannedAction(b *core.Bot, snap *store.Snapshot, newbie bool, v adVerdict) 
 	if act.Mute && v.Scope == "account" && act.MuteFor != mutePermanent {
 		act.MuteFor = mutePermanent
 	}
-	if act.Mute && !newbie && !severeAd(b, snap, v) {
-		act.Mute, act.MuteFor = false, 0
+	if !newbie && !severeAd(b, snap, v) {
+		act.Mute, act.MuteFor, act.Purge = false, 0, false
 	}
 	// 判为广告就发告警：即便复判说不动手（delete=false、mute=none），也让
 	// 管理员看见并自行处置 —— 与旧的「仅告警」档同义。

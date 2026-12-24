@@ -102,7 +102,7 @@ export function RulesView() {
     <>
       <PageHeader
         title="AI 必封规则"
-        subtitle="非强制命中先删消息、临时禁言，再交 AI 复判；强制需通过零误封测试"
+        subtitle="非强制命中时，新人先删消息并临时禁言，老成员等复判；强制需通过零误封测试"
         actions={
           <>
             <Button variant="outline" onClick={() => setTestOpen(true)}>
@@ -393,7 +393,7 @@ export function RuleDetailView({ id }: { id: number }) {
         }
       >
         <span className="text-[12.5px] leading-relaxed text-muted-foreground">
-          强制需启用、测试过且零误封；非强制命中先删消息、临时禁言，再交 AI 复判。
+          强制需启用、测试过且零误封；非强制命中交 AI 复判，仅新人先删消息并临时禁言。
           {canManage && '托管允许 AI 审查时修改、合并本条规则。手动编辑、启停或切换强制会取消托管。'}
         </span>
       </CardBlock>

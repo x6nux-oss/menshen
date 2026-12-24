@@ -561,42 +561,17 @@ func TestSoFloorSkipsPreAction(t *testing.T) {
 	}
 }
 
-// TestTrustLineDefault95：采信线默认 95——只有很有把握的初判才免复判。
-// 老成员只删不禁（不会强制复判），因此这一档可以单独观察采信线。
 func TestTrustLineDefault95(t *testing.T) {
-	b, _ := testutil.NewTestBot(t, 1)
-	if got := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_so_trust",
-		store.DefaultSoTrust); got != 95 {
+	bot, _ := testutil.NewTestBot(t, 1)
+	fakeAI(t, bot, nil)
+	snap := bot.Cache.Snap()
+	if got := snap.BotSettingInt(bot.BotID(), "antiad_so_trust", store.DefaultSoTrust); got != 95 {
 		t.Fatalf("采信线默认应为 95，得到 %d", got)
 	}
-
-	// 90% 的广告：低于采信线 → 转复判。
-	b2, _ := testutil.NewTestBot(t, 1)
-	testutil.EnableAntiad(t, b2, -100)
-	if _, err := b2.Store.Write.Exec(`INSERT INTO group_members
-		(chat_id,user_id,joined_at,first_seen,msg_count) VALUES (-100,42,1,1,500)`); err != nil {
-		t.Fatal(err)
-	}
-	_, llmN := fakeAIWith(t, b2, soReplySev("ad", 0.90, "promo", "message", 1),
-		llmReply(true, 0.9, "promo", "message"))
-	HandleGroupMessage(b2, testutil.GroupMsg(-100, 42, 7, "加微信 日入5000"))
-	waitIdle(t, b2)
-	if llmN.Load() != 1 {
-		t.Errorf("90%% 的初判应转复判（采信线 95），复判跑了 %d 次", llmN.Load())
-	}
-
-	// 96% 的广告：达到采信线 → 直接采信初判，不再调用复判。
-	b3, _ := testutil.NewTestBot(t, 1)
-	testutil.EnableAntiad(t, b3, -100)
-	if _, err := b3.Store.Write.Exec(`INSERT INTO group_members
-		(chat_id,user_id,joined_at,first_seen,msg_count) VALUES (-100,43,1,1,500)`); err != nil {
-		t.Fatal(err)
-	}
-	_, llmN3 := fakeAIWith(t, b3, soReplySev("ad", 0.96, "promo", "message", 1),
-		llmReply(true, 0.9, "promo", "message"))
-	HandleGroupMessage(b3, testutil.GroupMsg(-100, 43, 8, "加微信 日入5000"))
-	waitIdle(t, b3)
-	if llmN3.Load() != 0 {
-		t.Errorf("96%% 的初判应直接采信，复判跑了 %d 次", llmN3.Load())
+	for _, confidence := range []float64{0.90, 0.95, 0.96} {
+		initial := adVerdict{Decider: "systemone", Confidence: confidence}
+		if needReview(bot, snap, initial, adAction{}) != (confidence < 0.95) {
+			t.Errorf("无其他复判条件时，应仅复判低于采信线的初判：%v", confidence)
+		}
 	}
 }

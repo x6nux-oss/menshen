@@ -13,11 +13,11 @@ import (
 	"menshen/internal/tg"
 )
 
-// ---- 内容哈希：消息级广告的内容再出现时直接删 ----
+// ---- 内容哈希：消息级广告的内容再出现时跳过初判 ----
 //
 // 多号轮番刷同一段模板是最常见的刷屏形态，每条都送检既消耗额度又慢。
 // 判成消息本身就是广告（scope=message）且要删的，记下内容哈希；
-// 同样的内容再出现时不送检、不占送检额度，直接删，禁言交给复判模型——
+// 同样的内容再出现时不占送检额度，新人先删，老成员等复判——
 // 后来者的资料与资历未判过，沿用当初那条的禁言会误判。
 //
 // 只记消息级：账号级广告的正文可能极短。按 bot 隔离：一个租户
@@ -73,48 +73,48 @@ func forgetAdHash(b *core.Bot, text string) {
 // ForgetAdHash 供面板的`误判`使用，text 是流水里的原文。
 func ForgetAdHash(b *core.Bot, text string) { forgetAdHash(b, text) }
 
-// hashHit 处理命中哈希的消息，跑在判定 worker 上：先删，再交给复判模型
-// 决定是否禁言。未配复判模型、复判失败或复判队列满时只删不禁言。
+// hashHit 处理命中哈希的消息，跑在判定 worker 上。
 func hashHit(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Message,
-	profile senderProfile, state adState, h adHashRec, text string) {
+	state adState, h adHashRec, text string) {
 
 	b.Store.Write.Exec(`UPDATE ad_hashes SET hits=hits+1, last_hit_at=?
 		WHERE bot_id=? AND hash=?`, time.Now().Unix(), b.BotID(), adHashKey(text))
 
-	note := fmt.Sprintf("（与 #%d 内容相同，直接删除）", h.LogID)
+	note := fmt.Sprintf("（与 #%d 内容相同）", h.LogID)
 	// 年龄轴要用的入群时间缺了时按需补一次（查到即入库，之后不再查）。
 	if m.Chat != nil {
 		ensureJoinAge(b, m.Chat.ID, &state.Sender)
 	}
 	v := adVerdict{IsAd: true, Confidence: h.Confidence, Kind: h.Kind, Scope: "message",
 		Decider: deciderHash, Reason: note}
-	pre := adAction{Delete: true}
-	preNote := ApplyAction(b, m, pre, conf.Dryrun)
+	newbie := isNewbie(b, snap, state.Sender)
+	pre := adAction{Delete: newbie}
+	var preNote string
+	if newbie {
+		preNote = ApplyAction(b, m, pre, conf.Dryrun)
+	}
 
 	finish := func(v adVerdict) {
-		actOnVerdict(b, snap, conf, m, profile, v, pre, preNote, "")
+		if v.Decider != deciderHash {
+			v.Reason = note + v.Reason
+		}
+		actOnVerdict(b, snap, conf, m, state.Sender, v, pre, preNote, "")
 		if !v.IsAd {
 			// 复判说不是广告：这段内容不该再被当成广告直接删。
 			forgetAdHash(b, text)
 		}
 	}
-	if !hasLLM(b, snap) {
+	if hasLLM(b, snap) {
+		enrichSender(b, &state.Sender)
+	} else if newbie {
 		finish(v)
 		return
 	}
-	// 资料放行的指纹含 Bio，必须在提交复判前 enrichSender：放进复判
-	// 闭包里补的话，finish 用的还是未补 Bio 的 profile，存下的指纹与下次
-	// 判定算出的不一致，放行无法命中。与 judgeAndAct 同一顺序。
-	enrichSender(b, &state.Sender)
-	profile = state.Sender
-	if !b.AdReview(func() {
-		rv := review(b, snap, state, v, llmSystemPrompt)
-		if rv.Decider != deciderHash {
-			// 复判成功时理由采用大模型输出，命中哈希这一事实仍需保留在流水中。
-			rv.Reason = note + rv.Reason
-		}
-		finish(rv)
-	}) {
+	if !newbie {
+		reviewVeteranAd(b, snap, m, state, v, finish)
+		return
+	}
+	if !b.AdReview(func() { finish(review(b, snap, state, v, llmSystemPrompt)) }) {
 		slog.Warn("反广告：复判队列已满，命中哈希只删不罚", "chat", m.Chat.ID, "uid", m.From.ID)
 		finish(v)
 	}
