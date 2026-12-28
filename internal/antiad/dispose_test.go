@@ -45,6 +45,10 @@ func TestTempMuteIsFiveMinutes(t *testing.T) {
 func TestDeleteFirstThenReview(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
+	// 正式禁言时长设为 0（永久）；这里只验证先临时禁言、复判后转正式。
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "0"); err != nil {
+		t.Fatal(err)
+	}
 	_, llmN := fakeAIWith(t, b, soReply("ad", 0.95, "scam", "message"),
 		llmReplyDec(true, "scam", "message", true, muteForever))
 
@@ -64,9 +68,9 @@ func TestDeleteFirstThenReview(t *testing.T) {
 	if d := untilOf(mutes[0]); d > int64(tempMute/time.Second)+5 {
 		t.Errorf("第一次应是临时禁言，时长 %d 秒", d)
 	}
-	// 复判给的是永久禁言：正式那一次不带 until_date。
+	// bot 设置 0 = 永久禁言：正式那一次不带 until_date。
 	if _, ok := mutes[1]["until_date"]; ok {
-		t.Errorf("复判给永久禁言，正式禁言不该带 until_date：%v", mutes[1]["until_date"])
+		t.Errorf("永久禁言档不该带 until_date：%v", mutes[1]["until_date"])
 	}
 	if n := countRows(t, b, `SELECT COUNT(*) FROM antiad_log`); n != 1 {
 		t.Errorf("一条消息只该落一条流水，实际 %d", n)

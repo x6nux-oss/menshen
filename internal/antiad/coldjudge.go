@@ -362,7 +362,7 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 	if conf.Dryrun {
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title}, From: u,
 			Text: joinProfileText(u, bio, v)},
-			v, "dryrun:join_muted", "进群冷判定（演练）")
+			v, "dryrun:join_muted", "进群冷判定（演练）", 0)
 		return
 	}
 
@@ -493,7 +493,7 @@ func applyJoinMuteNotify(b *core.Bot, conf store.BotChat, u *tg.TGUser,
 	}
 
 	logID := logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title},
-		From: u, MessageID: spec.MsgID, Text: spec.Body}, v, spec.Action, spec.Note)
+		From: u, MessageID: spec.MsgID, Text: spec.Body}, v, spec.Action, spec.Note, 0)
 
 	if spec.Announce && !spec.Quiet && noticeAllowed(b, conf.ChatID) {
 		groupText := verdictBrief(v)
@@ -614,7 +614,7 @@ func enforceProfileRule(b *core.Bot, snap *store.Snapshot, conf store.BotChat,
 		Reason:  fmt.Sprintf("资料命中必封规则《%s》", r.Name)}
 	if conf.Dryrun {
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title},
-			From: u, Text: body}, v, "dryrun:join_muted", note+"（演练）")
+			From: u, Text: body}, v, "dryrun:join_muted", note+"（演练）", 0)
 		return true, false
 	}
 	applyJoinMuteNotify(b, conf, u, v, joinMuteSpec{

@@ -55,7 +55,8 @@ type appealPenalty struct {
 	At     int64
 	// Action 是流水里的处置动作（muted / deleted_banned / …）。解除时
 	// 要据此选解禁还是解封：对已封禁者只解除禁言无法使其回到群里。
-	Action string
+	Action      string
+	MuteMinutes int64
 }
 
 const appealStatementMax = 200
@@ -189,19 +190,18 @@ func effectivePenalties(sh *core.Shared, botID, uid int64) []appealPenalty {
 	}
 
 	minutes := sh.Cache.Snap().BotSettingInt(botID, "antiad_mute_minutes", 1440)
-	since := int64(0)
-	if minutes > 0 {
-		since = time.Now().Unix() - minutes*60
-	}
-	rows, err = sh.Store.Read.Query(`SELECT chat_id,text,reason,created_at,action
-		FROM antiad_log WHERE bot_id=? AND user_id=? AND created_at > ? AND lifted_at = 0
+	now := time.Now().Unix()
+	rows, err = sh.Store.Read.Query(`SELECT chat_id,text,reason,created_at,action,mute_minutes
+		FROM antiad_log WHERE bot_id=? AND user_id=? AND lifted_at = 0
 		AND action IN ('deleted_muted','muted','deleted_banned','banned')
-		ORDER BY id DESC LIMIT 10`, botID, uid, since)
+		ORDER BY id DESC LIMIT 50`, botID, uid)
 	if err == nil {
 		for rows.Next() {
 			var p appealPenalty
 			p.Type = "message"
-			if rows.Scan(&p.ChatID, &p.Text, &p.Reason, &p.At, &p.Action) == nil {
+			if rows.Scan(&p.ChatID, &p.Text, &p.Reason, &p.At, &p.Action,
+				&p.MuteMinutes) == nil &&
+				messagePenaltyActive(p.Action, p.At, p.MuteMinutes, minutes, now) {
 				out = append(out, p)
 			}
 		}
@@ -229,12 +229,13 @@ func effectivePenalties(sh *core.Shared, botID, uid int64) []appealPenalty {
 
 // PenaltyInfo 是一条仍在生效的限制（面板 /user 卡片展示与解除用）。
 type PenaltyInfo struct {
-	Type   string // join_profile / prewarm / message / gban / gban_own
-	ChatID int64
-	Reason string
-	At     int64
-	Action string // message 类的处置动作（muted / deleted_banned / …）
-	Owner  int64  // gban_own 的账本归属人
+	Type        string // join_profile / prewarm / message / gban / gban_own
+	ChatID      int64
+	Reason      string
+	At          int64
+	Action      string // message 类的处置动作（muted / deleted_banned / …）
+	MuteMinutes int64  // 实际执行的禁言时长（0 永久，>0 分钟，-1 未知）
+	Owner       int64  // gban_own 的账本归属人
 }
 
 // ActivePenalties 列出某人仍在生效的限制，供面板展示与逐条解除。
@@ -248,7 +249,8 @@ func ActivePenalties(sh *core.Shared, botID, uid int64) []PenaltyInfo {
 	snap := sh.Cache.Snap()
 	for _, p := range ps {
 		info := PenaltyInfo{Type: p.Type, ChatID: p.ChatID,
-			Reason: p.Reason, At: p.At, Action: p.Action}
+			Reason: p.Reason, At: p.At, Action: p.Action,
+			MuteMinutes: p.MuteMinutes}
 		if p.Type == "gban_own" {
 			if rec := snap.Bots[botID]; rec != nil {
 				info.Owner = rec.OwnerID
@@ -257,6 +259,25 @@ func ActivePenalties(sh *core.Shared, botID, uid int64) []PenaltyInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// messagePenaltyActive 报告一条消息级处罚是否仍在生效：封禁类直到解除；
+// 禁言优先按记录里的实际时长（mute_minutes），老记录才回退当前设置。
+func messagePenaltyActive(action string, at, muteMinutes, settingMinutes, now int64) bool {
+	a := strings.TrimPrefix(action, "dryrun:")
+	if strings.Contains(a, "banned") {
+		return true
+	}
+	if muteMinutes >= 0 {
+		if muteMinutes == 0 {
+			return true
+		}
+		return at+muteMinutes*60 > now
+	}
+	if settingMinutes <= 0 {
+		return true
+	}
+	return at+settingMinutes*60 > now
 }
 
 // ---- 入口 ----

@@ -36,7 +36,8 @@ type adVerdict struct {
 	// Delete 是复判给的处置意见：是否删除这条消息。无消息可删的路径
 	// （进群资料检查、前置号复核）恒为 false，只走 Mute。
 	Delete bool
-	// Mute 是复判给的禁言时长：muteNone / muteShort（5 分钟）/ muteForever。
+	// Mute 是复判给的禁言意见：muteNone / muteShort / muteForever；实际
+	// 禁言时长由 bot 的 antiad_mute_minutes 决定（见 plannedAction）。
 	// 空串按 muteNone 处理。
 	Mute string
 	// ProfileOKHours 是复判给的资料临时放行时长（1~72 小时，0 = 不放行）。
@@ -53,7 +54,7 @@ type adVerdict struct {
 	Cost  int64 // quota
 }
 
-// 复判给的禁言时长取值。
+// 复判给的禁言意见取值（是否禁言；实际时长按 bot 设置）。
 const (
 	muteNone    = "none"
 	muteShort   = "5m"
@@ -72,7 +73,7 @@ func decisionText(v adVerdict) string {
 	return "不处置"
 }
 
-// stageDecision 渲染处置意见；没删也没禁言返回空串。
+// stageDecision 渲染复判的原始处置意见；没删也没禁言返回空串。
 func stageDecision(del bool, mute string) string {
 	var parts []string
 	if del {

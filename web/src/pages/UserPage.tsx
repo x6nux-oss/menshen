@@ -113,7 +113,7 @@ function UserLogListRow({
   tz?: string
   onOpen: () => void
 }) {
-  const verdict = verdictInfo(log.verdict)
+  const verdict = verdictInfo(log.verdict, log.action)
   return (
     <ListRow
       primary={
@@ -122,7 +122,7 @@ function UserLogListRow({
             #{log.id} · {fmtTS(log.created_at, tz)}
           </span>
           <Badge tone={verdict.tone}>{verdict.label}</Badge>
-          <Badge>{actionLabel(log.action)}</Badge>
+          <Badge>{log.action_label || actionLabel(log.action, log.mute_minutes)}</Badge>
         </span>
       }
       secondary={

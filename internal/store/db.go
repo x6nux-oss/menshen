@@ -229,6 +229,10 @@ CREATE TABLE IF NOT EXISTS antiad_log (
   decider           TEXT    NOT NULL,
   ad_kind           TEXT    NOT NULL DEFAULT '',
   action            TEXT    NOT NULL,
+  -- 实际执行的禁言时长（分钟）：-1 未知/不涉及，0 永久，>0 限时。
+  -- 复判给的处置意见与最终执行可能不同（老人免禁言、进群限制、联封覆盖等），
+  -- 页面与消息一律按这一列展示实际结果。
+  mute_minutes      INTEGER NOT NULL DEFAULT -1,
   reason            TEXT    NOT NULL,
   prompt_tokens     INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
@@ -707,6 +711,9 @@ func migrate(db *sql.DB) error {
 		// 面板与复查卡片据此对照两级。老库默认空串。
 		{"antiad_log", "so_verdict", "TEXT NOT NULL DEFAULT ''"},
 		{"antiad_log", "llm_verdict", "TEXT NOT NULL DEFAULT ''"},
+		// mute_minutes：实际执行的禁言时长（分钟）。-1 = 未知/不涉及，
+		// 0 = 永久，>0 = 限时分钟数。老库默认未知，展示时退回通用文案。
+		{"antiad_log", "mute_minutes", "INTEGER NOT NULL DEFAULT -1"},
 		// simple_instructions：初判提示词简化为一句话，按模型标记 —— 微调过
 		// 的初判模型（如 laya 私有版）不吃长口径；同一列表里标没标混着时，
 		// 每次尝试按当前模型各自生效（见 antiad.aiAttempt）。老库默认 0。

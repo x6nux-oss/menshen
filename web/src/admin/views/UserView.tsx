@@ -32,8 +32,13 @@ export function UserView({ id }: { id: number }) {
   const columns: Column<UserLogRow>[] = [
     { key: 'id', header: '#', width: 70, render: (row) => row.id },
     { key: 'time', header: '时间', width: 130, render: (row) => fmtTS(row.created_at, tz) },
-    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict)} /> },
-    { key: 'action', header: '处置', width: 120, render: (row) => actionLabel(row.action) },
+    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict, row.action)} /> },
+    {
+      key: 'action',
+      header: '处置',
+      width: 120,
+      render: (row) => row.action_label || actionLabel(row.action, row.mute_minutes),
+    },
     { key: 'chat', header: '群组', width: 140, render: (row) => <ChatRef name={row.chat} url={row.chat_url} fallback={row.chat_id} /> },
     {
       key: 'text',

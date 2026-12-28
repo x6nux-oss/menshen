@@ -154,14 +154,16 @@ func BumpRuleHits(sh *core.Shared, id int64) {
 
 // RuleSample 是全库测试里的一条命中样本（正文已截断）。
 type RuleSample struct {
-	ID        int64
-	Verdict   string
-	Action    string
-	Kind      string
-	UserID    int64
-	ChatID    int64
-	CreatedAt int64
-	Text      string
+	ID          int64
+	Verdict     string
+	Action      string
+	MuteMinutes int64
+	LiftedAt    int64
+	Kind        string
+	UserID      int64
+	ChatID      int64
+	CreatedAt   int64
+	Text        string
 }
 
 // RuleTestResult 是一条规则跑全库测试的结果。
@@ -373,7 +375,7 @@ func scanRulePatterns(ctx context.Context, sh *core.Shared, scans []ruleScan) er
 	if ctx.Err() != nil {
 		return errRuleScanStopped
 	}
-	rows, err := sh.Store.Read.Query(`SELECT id,verdict,action,ad_kind,user_id,
+	rows, err := sh.Store.Read.Query(`SELECT id,verdict,action,mute_minutes,lifted_at,ad_kind,user_id,
 		chat_id,created_at,text FROM antiad_log
 		ORDER BY id DESC LIMIT ?`, ruleScanLimit)
 	if err != nil {
@@ -386,8 +388,9 @@ func scanRulePatterns(ctx context.Context, sh *core.Shared, scans []ruleScan) er
 	acc := ruleKindAcc{totals: make(map[string]int64)}
 	for rows.Next() {
 		var sample RuleSample
-		if err := rows.Scan(&sample.ID, &sample.Verdict, &sample.Action, &sample.Kind, &sample.UserID,
-			&sample.ChatID, &sample.CreatedAt, &sample.Text); err != nil {
+		if err := rows.Scan(&sample.ID, &sample.Verdict, &sample.Action, &sample.MuteMinutes,
+			&sample.LiftedAt, &sample.Kind, &sample.UserID, &sample.ChatID, &sample.CreatedAt,
+			&sample.Text); err != nil {
 			return err
 		}
 		scanned++

@@ -450,6 +450,11 @@ func TestPatternClauseGuardsKeywordMisjudgment(t *testing.T) {
 func TestPreActLineSkipsLowConfidence(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
+	// 禁言时长设为 0（永久），验证终判的正式禁言带不带 until_date；
+	// 初判 70%（低于线），复判确认后终判照常处置，但之前不动手。
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "0"); err != nil {
+		t.Fatal(err)
+	}
 	// 初判 70%（低于线），复判确认是广告并给永久禁言：终判照常处置，
 	// 但之前不动手。
 	fakeAIWith(t, b, soReply("ad", 0.70, "scam", "message"),

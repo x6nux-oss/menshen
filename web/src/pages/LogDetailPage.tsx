@@ -9,7 +9,8 @@ import { useLogactMutation, useRulesMutation } from '../api/mutations'
 import { ErrorState, Skeletons, useToast } from '../components/feedback'
 import { ChatRef, SectionCard, useConfirm } from '../components/mobile'
 import { Button } from '../components/ui'
-import { actionLabel, deciderLabel, displayTz, fmtTS, kindLabel, verdictLabel } from '../lib/format'
+import { actionLabel, deciderLabel, displayTz, fmtTS, kindLabel } from '../lib/format'
+import { verdictInfo } from '../lib/status'
 import { useNav } from '../nav'
 import { openLink } from '../telegram'
 import { COMPACT_BTN, InfoRow, UserLink } from './shared'
@@ -130,7 +131,7 @@ export function LogDetailPage({ id }: { id: number }) {
     {
       label: '判定',
       value: [
-        verdictLabel(l.verdict),
+        verdictInfo(l.verdict, l.action).label,
         `${Math.round(l.confidence * 100)}%`,
         l.decider ? deciderLabel(l.decider) : '',
         l.kind ? kindLabel(l.kind) : '',
@@ -138,7 +139,7 @@ export function LogDetailPage({ id }: { id: number }) {
         .filter(Boolean)
         .join(' · '),
     },
-    { label: '处置', value: actionLabel(l.action) },
+    { label: '处置', value: l.action_label || actionLabel(l.action, l.mute_minutes) },
     { label: '开销', value: <Mono>{l.cost_text}</Mono> },
     ...(l.reason ? [{ label: '理由', value: l.reason }] : []),
   ]

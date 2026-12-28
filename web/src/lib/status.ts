@@ -22,8 +22,10 @@ export function chatStatus(c: Pick<Chat, 'enabled' | 'dryrun'>): StatusInfo {
   return c.enabled ? { label: '判定中', tone: 'ok' } : { label: '停用', tone: 'no' }
 }
 
-/** verdictInfo：判定徽标。命中（ad）红，其余（正常/未送检/失败）绿。 */
-export function verdictInfo(verdict: string): StatusInfo {
+/** verdictInfo：判定徽标。命中（ad）红，其余（正常/未送检/失败）绿；
+ * 已人工改判为非广告（action=undone）时显示已撤销，不再标成命中广告。 */
+export function verdictInfo(verdict: string, action?: string): StatusInfo {
+  if (action === 'undone') return { label: '已撤销广告', tone: 'neutral' }
   return { label: verdictLabel(verdict), tone: verdict === 'ad' ? 'no' : 'ok' }
 }
 

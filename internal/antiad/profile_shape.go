@@ -200,7 +200,7 @@ func shapeMute(b *core.Bot, conf store.BotChat, u *tg.TGUser, p senderProfile,
 			core.TruncateRunes(rec.Sample, 60), rec.Hits+1)}
 	if conf.Dryrun {
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title},
-			From: u, Text: body}, v, "dryrun:join_muted", note+"（演练）")
+			From: u, Text: body}, v, "dryrun:join_muted", note+"（演练）", 0)
 		return true, false
 	}
 	applyJoinMuteNotify(b, conf, u, v, joinMuteSpec{

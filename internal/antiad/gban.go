@@ -221,12 +221,12 @@ func EnforceGban(sh *core.Shared, uid int64, reason string) {
 // 例外是名单行手动选定的方式（/gban 时显式指定，见 GbanAddMode）：它覆盖
 // 群的默认档。自动命中的行不带方式，仍服从群配置。
 //
-// 返回实际动作（ban / mute / dryrun）与是否成功。频道身份由 BanSender /
-// MuteSender 各自处理（封频道不支持限时，退回永久封）。
-func gbanApply(b *core.Bot, conf store.BotChat, uid int64) (string, bool, string) {
+// 返回实际动作（ban / mute / dryrun）、禁言时长与是否成功。频道身份由
+// BanSender / MuteSender 各自处理（封频道不支持限时，退回永久封）。
+func gbanApply(b *core.Bot, conf store.BotChat, uid int64) (string, int64, bool, string) {
 	snap := b.Cache.Snap()
 	if conf.Dryrun {
-		return "dryrun", true, ""
+		return "dryrun", MuteUnknown, true, ""
 	}
 	ban := snap.BanMode(conf)
 	if rec, ok := gbanHit(b.Shared, b.BotID(), conf.ChatID, uid); ok {
@@ -239,11 +239,44 @@ func gbanApply(b *core.Bot, conf store.BotChat, uid int64) (string, bool, string
 	}
 	if ban {
 		ok, desc := BanSender(b, conf.ChatID, uid)
-		return "ban", ok, desc
+		return "ban", MuteUnknown, ok, desc
 	}
-	minutes := snap.BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
+	minutes := gbanEffectiveMuteMinutes(b, snap, conf.ChatID, uid)
 	ok, desc := MuteSender(b, conf.ChatID, uid, time.Duration(minutes)*time.Minute)
-	return "mute", ok, desc
+	return "mute", minutes, ok, desc
+}
+
+// gbanEffectiveMuteMinutes 决定联合封禁在某群对某人施加的禁言时长。
+//
+// 默认按本 bot 的 antiad_mute_minutes；但这个用户在该群可能刚被自动判定
+// 判了更重的禁言（例如复判给的永久禁言），而联封是判定之后异步扇出的。
+// 若直接用更短的群设置重发 restrictChatMember，会把刚落的永久禁言覆盖成
+// 几分钟的限时禁言。这里取「现有生效禁言」与群设置中更长的那一档：
+// 0 = 永久，>0 = 限时分钟数；不缩短已有的限制。
+func gbanEffectiveMuteMinutes(b *core.Bot, snap *store.Snapshot, chatID, uid int64) int64 {
+	minutes := snap.BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
+	if minutes <= 0 {
+		minutes = 0 // 0 = 永久，先归一化再比较
+	}
+	var at, existing int64
+	err := b.Store.Read.QueryRow(`SELECT created_at,mute_minutes FROM antiad_log
+		WHERE chat_id=? AND user_id=? AND lifted_at=0 AND mute_minutes>=0
+		AND action IN ('deleted_muted','muted','deleted','gban_muted')
+		ORDER BY id DESC LIMIT 1`, chatID, uid).Scan(&at, &existing)
+	if err != nil {
+		return minutes
+	}
+	now := time.Now().Unix()
+	switch {
+	case existing == 0:
+		return 0 // 现有永久禁言：联封不能把它降级成限时
+	case existing > 0 && at+existing*60 > now:
+		remaining := (at + existing*60 - now + 59) / 60
+		if minutes == 0 || remaining > minutes {
+			return remaining
+		}
+	}
+	return minutes
 }
 
 // gbanActInChat 在某个群里执行联合封禁。一个群可能挂着同归属人的多个 bot，
@@ -256,10 +289,10 @@ func gbanActInChat(_ *core.Shared, bots []*core.Bot, chatID, uid int64) {
 		if !ok || conf.Dryrun {
 			continue
 		}
-		act, ok2, desc := gbanApply(b, conf, uid)
+		act, minutes, ok2, desc := gbanApply(b, conf, uid)
 		if ok2 {
 			slog.Info("联合封禁已执行", "chat", chatID, "uid", uid, "方式", act)
-			gbanLogAction(b, chatID, uid, act)
+			gbanLogAction(b, chatID, uid, act, minutes)
 			return
 		}
 		// 禁言档失败先看人是否已不在群里或已无法发言：这是联合封禁
@@ -283,7 +316,7 @@ func gbanActInChat(_ *core.Shared, bots []*core.Bot, chatID, uid int64) {
 // 该记录是日后撤销联合封禁时确定解禁范围的依据：unbanChatMember
 // 只解封禁、解不了禁言，而禁言档的群走的是 restrictChatMember，
 // 需要据此补发解除。发言路径上的联封（GbanMessageGuard）同样落此流水。
-func gbanLogAction(b *core.Bot, chatID, uid int64, act string) {
+func gbanLogAction(b *core.Bot, chatID, uid int64, act string, muteMinutes ...int64) {
 	action := "gban_muted"
 	if act == "ban" {
 		action = "gban_banned"
@@ -301,8 +334,13 @@ func gbanLogAction(b *core.Bot, chatID, uid int64, act string) {
 	if rec, ok := gbanHit(b.Shared, b.BotID(), chatID, uid); ok {
 		reason += "：" + GbanReasonLabel(rec.Reason)
 	}
+	mins := MuteUnknown
+	if len(muteMinutes) > 0 {
+		mins = muteMinutes[0]
+	}
 	logAd(b, &tg.Message{Chat: &tg.Chat{ID: chatID}, From: &tg.TGUser{ID: uid}},
-		adVerdict{Decider: adDeciderSkipped, Reason: reason}, action, "联合封禁（名单）")
+		adVerdict{Decider: adDeciderSkipped, Reason: reason}, action,
+		"联合封禁（名单）", mins)
 }
 
 // penaltyRowsActive 报告某人在某群里是否还有本 bot 生效中的处罚（不含
@@ -696,7 +734,7 @@ func gbanGuard(b *core.Bot, conf store.BotChat, u *tg.TGUser) bool {
 	if !ok {
 		return false
 	}
-	act, ok2, desc := gbanApply(b, conf, u.ID)
+	act, _, ok2, desc := gbanApply(b, conf, u.ID)
 	if !ok2 {
 		slog.Warn("联合封禁：进群拦截失败", "chat", conf.ChatID, "uid", u.ID, "tg", desc)
 		return false
@@ -744,7 +782,7 @@ func GbanMessageGuard(b *core.Bot, conf store.BotChat, u *tg.TGUser, msgID int64
 	if !hit {
 		return false
 	}
-	act, ok, desc := gbanApply(b, conf, u.ID)
+	act, minutes, ok, desc := gbanApply(b, conf, u.ID)
 	if act == "dryrun" {
 		// 演练群：不执行处置，继续走后面的判定链路（判定与开销照常）。
 		return false
@@ -763,7 +801,7 @@ func GbanMessageGuard(b *core.Bot, conf store.BotChat, u *tg.TGUser, msgID int64
 	logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID}, From: u},
 		adVerdict{Decider: adDeciderSkipped,
 			Reason: "联合封禁：" + GbanReasonLabel(rec.Reason)},
-		action, "联合封禁（发言）")
+		action, "联合封禁（发言）", minutes)
 	slog.Info("联合封禁：发言即处置", "chat", conf.ChatID, "uid", u.ID, "方式", act)
 	return true
 }

@@ -1408,7 +1408,9 @@ func miniRuleTestJSON(sh *core.Shared, r antiad.RuleTestResult) map[string]any {
 		for _, s := range list {
 			m := map[string]any{
 				"id": s.ID, "verdict": s.Verdict, "action": s.Action,
-				"kind": s.Kind, "user_id": s.UserID, "chat_id": s.ChatID,
+				"mute_minutes": s.MuteMinutes, "lifted_at": s.LiftedAt,
+				"action_label": antiad.ActionLabelForRecord(s.Action, s.MuteMinutes, s.LiftedAt),
+				"kind":         s.Kind, "user_id": s.UserID, "chat_id": s.ChatID,
 				"created_at": s.CreatedAt, "text": antiad.MaskSensitive(s.Text),
 			}
 			addChatRef(m, sh, s.ChatID)
@@ -1435,10 +1437,11 @@ func miniRuleTestJSON(sh *core.Shared, r antiad.RuleTestResult) map[string]any {
 
 // miniLogCols 是记录列表与详情共用的列清单。
 const miniLogCols = `id,bot_id,chat_id,user_id,message_id,verdict,confidence,
-		ad_kind,action,reason,text,decider,quota_cost,created_at`
+		ad_kind,action,mute_minutes,lifted_at,reason,text,decider,quota_cost,created_at`
 
 func miniLogRow(out map[string]any, id, botID, chatID, userID, msgID, cost, at int64,
-	verdict, kind, action, reason, text, decider string, conf float64, viewURL string) {
+	verdict, kind, action, reason, text, decider string, conf float64,
+	muteMinutes, liftedAt int64, viewURL string) {
 
 	out["id"] = id
 	out["bot_id"] = botID
@@ -1449,6 +1452,9 @@ func miniLogRow(out map[string]any, id, botID, chatID, userID, msgID, cost, at i
 	out["confidence"] = conf
 	out["kind"] = kind
 	out["action"] = action
+	out["mute_minutes"] = muteMinutes
+	out["lifted_at"] = liftedAt
+	out["action_label"] = antiad.ActionLabelForRecord(action, muteMinutes, liftedAt)
 	out["reason"] = antiad.MaskSensitive(reason)
 	out["text"] = antiad.MaskSensitive(text)
 	out["decider"] = decider
@@ -1531,7 +1537,9 @@ func miniUser(sh *core.Shared, w http.ResponseWriter, r *http.Request, uid int64
 		m := map[string]any{
 			"id": r.ID, "chat_id": r.ChatID, "verdict": r.Verdict,
 			"confidence": r.Conf, "kind": r.Kind, "action": r.Action,
-			"reason": antiad.MaskSensitive(r.Reason), "text": antiad.MaskSensitive(r.Text),
+			"mute_minutes": r.MuteMinutes, "lifted_at": r.LiftedAt,
+			"action_label": antiad.ActionLabelForRecord(r.Action, r.MuteMinutes, r.LiftedAt),
+			"reason":       antiad.MaskSensitive(r.Reason), "text": antiad.MaskSensitive(r.Text),
 			"created_at": r.At,
 		}
 		addChatRef(m, sh, r.ChatID)
@@ -1629,12 +1637,14 @@ func miniLogs(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string
 		var id, botID, chatID, userID, msgID, cost, at int64
 		var verdict, kind, action, reason, text, decider string
 		var conf float64
+		var muteMinutes, liftedAt int64
 		if rows.Scan(&id, &botID, &chatID, &userID, &msgID, &verdict, &conf,
-			&kind, &action, &reason, &text, &decider, &cost, &at) == nil {
+			&kind, &action, &muteMinutes, &liftedAt, &reason, &text, &decider,
+			&cost, &at) == nil {
 			m := map[string]any{}
 			miniLogRow(m, id, botID, chatID, userID, msgID, cost, at,
 				verdict, kind, action, reason, text, decider, conf,
-				antiad.LogViewURL(sh, id))
+				muteMinutes, liftedAt, antiad.LogViewURL(sh, id))
 			addChatRef(m, sh, chatID)
 			out = append(out, m)
 		}
@@ -1651,8 +1661,10 @@ func miniLogDetail(sh *core.Shared, w http.ResponseWriter, uid int64, body map[s
 	var lid, botID, chatID, userID, msgID, cost, at int64
 	var verdict, kind, action, reason, text, decider string
 	var conf float64
+	var muteMinutes, liftedAt int64
 	if row.Scan(&lid, &botID, &chatID, &userID, &msgID, &verdict, &conf,
-		&kind, &action, &reason, &text, &decider, &cost, &at) != nil {
+		&kind, &action, &muteMinutes, &liftedAt, &reason, &text, &decider,
+		&cost, &at) != nil {
 		miniErr(w, http.StatusNotFound, "记录不存在")
 		return
 	}
@@ -1665,7 +1677,7 @@ func miniLogDetail(sh *core.Shared, w http.ResponseWriter, uid int64, body map[s
 	out := map[string]any{}
 	miniLogRow(out, lid, botID, chatID, userID, msgID, cost, at,
 		verdict, kind, action, reason, text, decider, conf,
-		antiad.LogViewURL(sh, lid))
+		muteMinutes, liftedAt, antiad.LogViewURL(sh, lid))
 	addChatRef(out, sh, chatID)
 	miniOK(w, out)
 }

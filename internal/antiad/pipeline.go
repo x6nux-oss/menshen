@@ -243,8 +243,10 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 			note := ApplyAction(b, m, act, conf.Dryrun)
 			// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 			act = withPunish(act, muteSkippedBanned(note))
+			act = actualAction(act, note)
 			// action 名在演练期由 logAction 加 dryrun: 前缀，与其余处置一致。
-			logAd(b, m, v, logAction(act, conf.Dryrun), note)
+			logAd(b, m, v, logAction(act, conf.Dryrun), note,
+				actionMuteMinutes(b, snap, act))
 			slog.Info("反广告：命中必封规则，按最高档处置", "chat", m.Chat.ID,
 				"uid", m.From.ID, "rule", r.ID, "name", r.Name,
 				"dryrun", conf.Dryrun)
@@ -466,7 +468,7 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 	if ruleHit {
 		pre = botSenderAction(m, adAction{Delete: true, Mute: m.From.ID > 0, Temp: true})
 		preNote = ApplyAction(b, m, pre, conf.Dryrun)
-		if pre.Mute && !conf.Dryrun && !muteSkippedBanned(preNote) {
+		if actualAction(pre, preNote).Mute && !conf.Dryrun {
 			// 记下来，终判不罚时（或管理员复查发现正常时）主动解掉。
 			NoteTempMute(b.Shared, m.Chat.ID, m.From.ID)
 		}
@@ -475,7 +477,7 @@ func judgeAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Me
 		pre = botSenderAction(m, adAction{Delete: act.Delete,
 			Mute: (act.Mute || act.Ban) && m.From.ID > 0, Temp: true})
 		preNote = ApplyAction(b, m, pre, conf.Dryrun)
-		if pre.Mute && !conf.Dryrun && !muteSkippedBanned(preNote) {
+		if actualAction(pre, preNote).Mute && !conf.Dryrun {
 			// 记下来，终判不罚时（或管理员复查发现正常时）主动解掉。
 			NoteTempMute(b.Shared, m.Chat.ID, m.From.ID)
 		}

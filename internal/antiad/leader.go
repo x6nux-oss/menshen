@@ -132,6 +132,7 @@ func leaderBan(b *core.Bot, conf store.BotChat, m *tg.Message, hit, where string
 		act.Name = "banned"
 	}
 	note := ApplyAction(b, m, act, conf.Dryrun)
+	act = actualAction(act, note)
 	logID := logAd(b, m, v, logAction(act, conf.Dryrun), logNote(act, note, conf.Dryrun))
 	if !conf.Dryrun {
 		BumpAdHits(b, m.Chat.ID, m.From.ID, 1)

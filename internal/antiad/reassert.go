@@ -77,24 +77,30 @@ func activeMute(b *core.Bot, chatID, uid int64) (time.Duration, string, bool) {
 	if _, ok := pendingJoinVerify(b.Store, chatID, uid); ok {
 		return 0, "入群人机验证", true
 	}
-	// 消息级禁言：看还没标记解除的流水，按原时长算剩余。
-	minutes := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
-	var at int64
+	// 消息级禁言：看还没标记解除的流水，按原时长算剩余。实际时长优先取
+	// 记录里的 mute_minutes，老记录才回退当前设置。
+	setting := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
+	var at, muteMinutes int64
 	var reason string
-	if err := b.Store.Read.QueryRow(`SELECT created_at, reason FROM antiad_log
+	if err := b.Store.Read.QueryRow(`SELECT created_at, reason, mute_minutes FROM antiad_log
 		WHERE bot_id=? AND chat_id=? AND user_id=? AND lifted_at=0
 		AND action IN ('muted','deleted_muted') ORDER BY id DESC LIMIT 1`,
-		b.BotID(), chatID, uid).Scan(&at, &reason); err != nil {
+		b.BotID(), chatID, uid).Scan(&at, &reason, &muteMinutes); err != nil {
 		return 0, "", false
 	}
-	desc := "消息判定禁言：" + core.TruncateRunes(reason, 80)
-	if minutes <= 0 {
-		return 0, desc, true // 永久禁言
-	}
-	left := at + minutes*60 - time.Now().Unix()
-	if left <= 0 {
+	now := time.Now().Unix()
+	if !messagePenaltyActive("muted", at, muteMinutes, setting, now) {
 		return 0, "", false // 限时禁言已经到期
 	}
+	desc := "消息判定禁言：" + core.TruncateRunes(reason, 80)
+	effective := setting
+	if muteMinutes >= 0 {
+		effective = muteMinutes
+	}
+	if effective <= 0 {
+		return 0, desc, true // 永久禁言
+	}
+	left := at + effective*60 - now
 	return time.Duration(left) * time.Second, desc, true
 }
 

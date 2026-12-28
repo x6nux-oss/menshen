@@ -283,7 +283,7 @@ func prewarmJudge(b *core.Bot, snap *store.Snapshot, conf store.BotChat,
 		return
 	}
 	if conf.Dryrun {
-		logAd(b, m, v, "dryrun:"+actionPrewarmMuted, "前置号复核（演练）")
+		logAd(b, m, v, "dryrun:"+actionPrewarmMuted, "前置号复核（演练）", 0)
 		return
 	}
 
@@ -314,7 +314,7 @@ func prewarmShellDispose(b *core.Bot, conf store.BotChat, m *tg.Message,
 	v := adVerdict{IsAd: true, Confidence: 1, Kind: "promo", Scope: "account",
 		Decider: deciderPrewarmShell, Reason: prewarmShapeReason(shell)}
 	if conf.Dryrun {
-		logAd(b, m, v, "dryrun:"+actionPrewarmMuted, "前置号识别（演练）")
+		logAd(b, m, v, "dryrun:"+actionPrewarmMuted, "前置号识别（演练）", 0)
 		return
 	}
 	// 探测路径没有可删的消息（MsgID=0）：静默空壳号还没发过言。
@@ -840,7 +840,7 @@ func judgePrewarmItem(b *core.Bot, it prewarmItem) {
 		markPrewarmCheckedHash(b, chatID, uid, it.h, it.interval)
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: chatID, Title: it.conf.Title},
 			From: it.u, Text: joinProfileText(it.u, it.p.Bio, v)}, v,
-			"dryrun:join_muted", "延迟复查（演练）")
+			"dryrun:join_muted", "延迟复查（演练）", 0)
 		return
 	}
 	// 批量（探测）禁言默认不发群通知：只落流水与 join_mutes，管理员从

@@ -71,6 +71,8 @@ type summaryHit struct {
 	ID, ChatID, UserID    int64
 	Confidence            float64
 	Verdict, Kind, Action string
+	MuteMinutes           int64
+	LiftedAt              int64
 	Reason                string
 }
 
@@ -97,7 +99,7 @@ func renderAdSummary(b *core.Bot, from, to int64) (string, map[string]any, bool)
 	}
 
 	var list []summaryHit
-	rows, err := b.Store.Read.Query(`SELECT id,chat_id,user_id,verdict,confidence,ad_kind,action,reason
+	rows, err := b.Store.Read.Query(`SELECT id,chat_id,user_id,verdict,confidence,ad_kind,action,mute_minutes,lifted_at,reason
 		FROM antiad_log WHERE bot_id=? AND id > ? AND id <= ? AND action NOT IN ('none','join_checked','prewarm_checked')
 		ORDER BY chat_id, id LIMIT ?`, id, from, to, adSummaryList)
 	if err != nil {
@@ -107,7 +109,7 @@ func renderAdSummary(b *core.Bot, from, to int64) (string, map[string]any, bool)
 	for rows.Next() {
 		var h summaryHit
 		if rows.Scan(&h.ID, &h.ChatID, &h.UserID, &h.Verdict, &h.Confidence, &h.Kind,
-			&h.Action, &h.Reason) == nil {
+			&h.Action, &h.MuteMinutes, &h.LiftedAt, &h.Reason) == nil {
 			list = append(list, h)
 		}
 	}
@@ -131,11 +133,11 @@ func renderAdSummary(b *core.Bot, from, to int64) (string, map[string]any, bool)
 		}
 		if h.Verdict == "clean" {
 			fmt.Fprintf(&sb, "• <code>#%d</code> ↩️ 复判为正常 · %s · %s",
-				h.ID, userLink(h.UserID), ActionLabel(h.Action))
+				h.ID, userLink(h.UserID), ActionLabelForRecord(h.Action, h.MuteMinutes, h.LiftedAt))
 		} else {
 			fmt.Fprintf(&sb, "• <code>#%d</code> %s %.0f%% · %s · %s",
 				h.ID, html.EscapeString(adKindLabel(h.Kind)), h.Confidence*100,
-				userLink(h.UserID), ActionLabel(h.Action))
+				userLink(h.UserID), ActionLabelForRecord(h.Action, h.MuteMinutes, h.LiftedAt))
 		}
 		if strings.Contains(h.Reason, purgeNote) {
 			sb.WriteString(" · 全删")
@@ -190,10 +192,11 @@ func RenderAdRecord(b *core.Bot, r AdLogRow) (string, map[string]any) {
 		line += fmt.Sprintf(" · 置信度 %.0f%%", conf*100)
 	}
 	if d := recordDecision(r); d != "" {
-		line += " · 复判 " + d
+		line += " · 复判意见 " + d
 	}
 	fmt.Fprintf(&sb, "%s\n", html.EscapeString(line))
-	fmt.Fprintf(&sb, "处置: %s\n", html.EscapeString(ActionLabel(r.Action)))
+	fmt.Fprintf(&sb, "处置: %s\n", html.EscapeString(
+		ActionLabelForRecord(r.Action, r.MuteMinutes, r.LiftedAt)))
 	// 原文与理由直接给管理员看：记录卡片的用途就是让他当场判断，
 	// 再让人去网页上翻一遍是把判断成本推给了他。
 	if r.Reason != "" {
@@ -211,11 +214,33 @@ func RenderAdRecord(b *core.Bot, r AdLogRow) (string, map[string]any) {
 	return sb.String(), tg.InlineKB(rows...)
 }
 
-// ActionLabel 把 antiad_log.action 的机器值翻成人话。
+// ActionLabel 把 antiad_log.action 的机器值翻成人话；不带实际禁言时长时
+// 使用通用文案（历史记录兼容）。新记录用 ActionLabelFor 带上 mute_minutes。
 // 完整词汇表：none/alerted/deleted/muted/deleted_muted/deleted_banned/banned/
-// join_muted/join_checked/prewarm_muted/prewarm_checked/undone，以及以上任意值前缀 "dryrun:" 表示演练期本应执行、实际未执行。
+// join_muted/join_checked/prewarm_muted/prewarm_checked/gban_muted/gban_banned/
+// undone，以及以上任意值前缀 "dryrun:" 表示演练期本应执行、实际未执行。
 // 漏掉任何一个值都会导致面板直接显示原始字符串。
-func ActionLabel(a string) string {
+func ActionLabel(a string) string { return ActionLabelFor(a, MuteUnknown) }
+
+// ActionLabelFor 按实际执行的禁言时长渲染处置文案。muteMinutes：
+// -1 未知/不涉及，0 永久，>0 限时分钟数。所有页面与 bot 消息共用这一口径。
+func ActionLabelFor(a string, muteMinutes int64) string {
+	if strings.HasPrefix(a, "dryrun:") {
+		return "演练（本应" + ActionLabelFor(strings.TrimPrefix(a, "dryrun:"), muteMinutes) + "）"
+	}
+	if muteMinutes >= 0 {
+		switch a {
+		case "deleted_muted", "deleted":
+			return "删除消息 + " + MuteLabel(muteMinutes)
+		case "muted":
+			return MuteLabel(muteMinutes)
+		case "gban_muted":
+			if muteMinutes == 0 {
+				return "联封禁言（永久）"
+			}
+			return "联封禁言（" + strings.TrimPrefix(MuteLabel(muteMinutes), "禁言 ") + "）"
+		}
+	}
 	switch {
 	case a == "none":
 		return "未处置"
@@ -231,6 +256,10 @@ func ActionLabel(a string) string {
 		return "已删除+封禁"
 	case a == "banned":
 		return "已封禁"
+	case a == "gban_muted":
+		return "联封禁言"
+	case a == "gban_banned":
+		return "联封出群"
 	case a == "join_muted":
 		return "进群限制发言"
 	case a == "join_checked":
@@ -240,11 +269,20 @@ func ActionLabel(a string) string {
 	case a == actionPrewarmChecked:
 		return "前置号检查"
 	case a == "undone":
-		return "已标记误判"
-	case strings.HasPrefix(a, "dryrun:"):
-		return "演练（本应" + ActionLabel(strings.TrimPrefix(a, "dryrun:")) + "）"
+		return "已标记非广告"
 	}
 	return a
+}
+
+// ActionLabelForRecord 按流水当前状态渲染处置文案：若处罚已被人工解除
+// （lifted_at>0），明确标注已解除并保留原处置；否则与 ActionLabelFor 一致。
+// 所有记录列表、详情、记录卡片与公开页统一走这一入口。
+func ActionLabelForRecord(a string, muteMinutes, liftedAt int64) string {
+	base := ActionLabelFor(a, muteMinutes)
+	if liftedAt > 0 && a != "undone" {
+		return "已解除限制（原处置：" + base + "）"
+	}
+	return base
 }
 
 // AdKindLabel 供面板使用，见 adKindLabel。

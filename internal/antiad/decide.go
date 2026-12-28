@@ -67,7 +67,9 @@ func belowMuteConf(b *core.Bot, snap *store.Snapshot, v adVerdict) bool {
 // decideAction 按模型给的处置意见或置信度决定处置强度。
 //
 // 复判（Planned）自带 delete / mute，直接照它定档：delete 决定删不删这条
-// 消息，mute 决定禁言时长（5 分钟或永久）。初判与本地合成结论没有处置意见，
+// 消息，mute 决定是否需要禁言。实际禁言时长统一由 bot 的
+// antiad_mute_minutes 决定（0 = 永久，正数 = 分钟数）；复判给出的 5m /
+// forever 只是模型意见，不覆盖管理员配置。初判与本地合成结论没有处置意见，
 // 仍走置信度矩阵（见 decideTier）并过禁言置信度下限。
 //
 // 无论哪条路，老人都不自动禁言（高危害除外，见 severeAd）：误伤一个长期
@@ -100,21 +102,18 @@ func decideAction(b *core.Bot, snap *store.Snapshot, newbie bool, v adVerdict) a
 
 // plannedAction 按复判给的处置意见定档。老人免禁言兜底照旧（高危害除外）：
 // 那是误伤成本与社会代价的底线，与定档依据无关。
+//
+// 复判的 mute 只决定「要不要禁言」；实际时长统一按 bot 的
+// antiad_mute_minutes 执行（0 永久、正数分钟）。不把模型意见直接当成
+// 禁言时长，避免管理员配置的 1 小时被模型的 forever 覆盖成永久。
 func plannedAction(b *core.Bot, snap *store.Snapshot, newbie bool, v adVerdict) adAction {
 	act := adAction{Delete: v.Delete, Purge: v.Delete && v.Scope == "account"}
 	switch v.Mute {
-	case muteShort:
-		act.Mute, act.MuteFor = true, tempMute
-	case muteForever:
-		act.Mute, act.MuteFor = true, mutePermanent
-	}
-	// 账号本身就是广告号：这个账号的存在目的就是发广告，短暂禁言没有意义，
-	// 一律按永久处理 —— 不依赖模型在 5m/forever 之间选对档。
-	if act.Mute && v.Scope == "account" && act.MuteFor != mutePermanent {
-		act.MuteFor = mutePermanent
+	case muteShort, muteForever:
+		act.Mute = true
 	}
 	if !newbie && !severeAd(b, snap, v) {
-		act.Mute, act.MuteFor, act.Purge = false, 0, false
+		act.Mute, act.Purge = false, false
 	}
 	// 判为广告就发告警：即便复判说不动手（delete=false、mute=none），也让
 	// 管理员看见并自行处置 —— 与旧的「仅告警」档同义。

@@ -23,6 +23,7 @@ describe('verdictInfo', () => {
     expect(verdictInfo('clean')).toEqual({ label: '正常', tone: 'ok' })
     expect(verdictInfo('none')).toEqual({ label: '正常', tone: 'ok' })
     expect(verdictInfo('skipped')).toEqual({ label: '未送检', tone: 'ok' })
+    expect(verdictInfo('ad', 'undone')).toEqual({ label: '已撤销广告', tone: 'neutral' })
   })
 })
 

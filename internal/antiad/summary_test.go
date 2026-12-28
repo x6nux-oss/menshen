@@ -198,13 +198,47 @@ func TestActionLabel(t *testing.T) {
 		"banned": "已封禁", "join_muted": "进群限制发言", "join_checked": "入群检查",
 		"prewarm_muted":        "前置号限制发言",
 		"prewarm_checked":      "前置号检查",
-		"undone":               "已标记误判",
+		"undone":               "已标记非广告",
+		"gban_muted":           "联封禁言",
+		"gban_banned":          "联封出群",
 		"dryrun:deleted_muted": "演练（本应已删除+禁言）",
 	}
 	for in, want := range cases {
 		if got := ActionLabel(in); got != want {
 			t.Errorf("ActionLabel(%q) = %q, 期望 %q", in, got, want)
 		}
+	}
+	mins := map[string]struct {
+		in   string
+		mins int64
+		want string
+	}{
+		"删除+5分钟": {"deleted_muted", 5, "删除消息 + 禁言 5 分钟"},
+		"删除+永久":  {"deleted_muted", 0, "删除消息 + 永久禁言"},
+		"禁言5分钟":  {"muted", 5, "禁言 5 分钟"},
+		"永久禁言":   {"muted", 0, "永久禁言"},
+		"联封5分钟":  {"gban_muted", 5, "联封禁言（5 分钟）"},
+		"联封永久":   {"gban_muted", 0, "联封禁言（永久）"},
+		"演练带时长":  {"dryrun:deleted_muted", 5, "演练（本应删除消息 + 禁言 5 分钟）"},
+	}
+	for name, c := range mins {
+		if got := ActionLabelFor(c.in, c.mins); got != c.want {
+			t.Errorf("%s: ActionLabelFor(%q,%d) = %q, 期望 %q", name, c.in, c.mins, got, c.want)
+		}
+	}
+	if got := ActionLabelForRecord("deleted_muted", 5, 123); got !=
+		"已解除限制（原处置：删除消息 + 禁言 5 分钟）" {
+		t.Errorf("已解除的处置文案不对: %q", got)
+	}
+	if got := ActionLabelForRecord("gban_muted", MuteUnknown, 123); got !=
+		"已解除限制（原处置：联封禁言）" {
+		t.Errorf("已解除的联封文案不对: %q", got)
+	}
+	if got := ActionLabelForRecord("undone", MuteUnknown, 123); got != "已标记非广告" {
+		t.Errorf("误判记录不该叠加上解除前缀: %q", got)
+	}
+	if got := ActionLabelForRecord("deleted_muted", 5, 0); got != "删除消息 + 禁言 5 分钟" {
+		t.Errorf("未解除记录文案不该变: %q", got)
 	}
 }
 

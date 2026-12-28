@@ -45,24 +45,32 @@ func TestLLMPlanParsed(t *testing.T) {
 	}
 }
 
-// TestPlannedAction：复判给的处置意见直接决定动作与时长；老人免禁言兜底与
-// 高危害例外照旧生效。
+// TestPlannedAction：复判给的 mute 只决定是否需要禁言；实际禁言时长统一
+// 按 bot 的 antiad_mute_minutes（0 = 永久、正数 = 分钟数），老人免禁言兜底
+// 与高危害例外照旧生效。
 func TestPlannedAction(t *testing.T) {
 	b, _ := testutil.NewTestBot(t, 1)
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "60"); err != nil {
+		t.Fatal(err)
+	}
 	snap := b.Cache.Snap()
 	ad := func(del bool, mute, kind string, sev float64) adVerdict {
 		return adVerdict{IsAd: true, Planned: true, Delete: del, Mute: mute,
 			Kind: kind, Severity: sev, Scope: "message"}
 	}
 
-	// 新人 + 5 分钟：删 + 限时禁言。
-	if act := decideAction(b, snap, true, ad(true, muteShort, "promo", 1)); act.Name != "deleted_muted" ||
-		act.MuteFor != tempMute || !act.Delete {
-		t.Errorf("5 分钟档不对: %+v", act)
+	// 新人 + 5 分钟意见：删 + 启用了禁言，时长按 bot 设置 60 分钟。
+	act := decideAction(b, snap, true, ad(true, muteShort, "promo", 1))
+	if act.Name != "deleted_muted" || !act.Mute || !act.Delete ||
+		actionMuteMinutes(b, snap, act) != 60 {
+		t.Errorf("5 分钟意见档不对: %+v minutes=%d", act, actionMuteMinutes(b, snap, act))
 	}
-	// 新人 + 永久：删 + 永久禁言。
-	if act := decideAction(b, snap, true, ad(true, muteForever, "promo", 1)); act.MuteFor != mutePermanent {
-		t.Errorf("永久档应给 mutePermanent，得到 %v", act.MuteFor)
+	// 新人 + 永久意见：同样按 bot 设置 60 分钟，而不是永久。
+	act = decideAction(b, snap, true, ad(true, muteForever, "promo", 1))
+	if act.Name != "deleted_muted" || !act.Mute ||
+		actionMuteMinutes(b, snap, act) != 60 {
+		t.Errorf("永久意见档应按设置禁言 60 分钟: %+v minutes=%d",
+			act, actionMuteMinutes(b, snap, act))
 	}
 	// 老人 + 普通广告：免禁言兜底，只删。
 	if act := decideAction(b, snap, false, ad(true, muteForever, "promo", 1)); act.Mute ||
@@ -78,11 +86,13 @@ func TestPlannedAction(t *testing.T) {
 		act.Delete || act.Mute {
 		t.Errorf("不动手时应仅告警: %+v", act)
 	}
-	// 账号本身就是广告号：模型给了 5m 也按永久处理。
+	// 账号本身就是广告号：仍连带删除，但禁言时长也服从 bot 设置。
 	acc := ad(true, muteShort, "promo", 1)
 	acc.Scope = "account"
-	if act := decideAction(b, snap, true, acc); act.MuteFor != mutePermanent {
-		t.Errorf("账号级广告该死禁永久，得到 %v", act.MuteFor)
+	act = decideAction(b, snap, true, acc)
+	if !act.Mute || !act.Purge || actionMuteMinutes(b, snap, act) != 60 {
+		t.Errorf("账号级广告应按设置禁言并连带删除: %+v minutes=%d",
+			act, actionMuteMinutes(b, snap, act))
 	}
 }
 

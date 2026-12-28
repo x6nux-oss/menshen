@@ -1,7 +1,7 @@
 // 判定记录详情：完整正文与理由，人工处置按钮（AI 复查 / 解封 / 加白 / 标记 / 联封）。
 import { useLog, useMiniState } from '../../api/hooks'
 import { useLogactMutation, useRulesMutation } from '../../api/mutations'
-import { actionLabel, deciderLabel, displayTz, fmtTSFull, kindLabel, verdictLabel } from '../../lib/format'
+import { actionLabel, deciderLabel, displayTz, fmtTSFull, kindLabel } from '../../lib/format'
 import { verdictInfo } from '../../lib/status'
 import { openLink } from '../../telegram'
 import { Button } from '../../components/ui'
@@ -43,17 +43,17 @@ export function LogDetailView({ id }: { id: number }) {
       <PageHeader
         title={`记录 #${row.id}`}
         subtitle={fmtTSFull(row.created_at, tz)}
-        actions={<StatusBadge info={verdictInfo(row.verdict)} />}
+        actions={<StatusBadge info={verdictInfo(row.verdict, row.action)} />}
       />
 
       <CardBlock title="判定">
         <InfoList
           items={[
-            { label: '结论', value: verdictLabel(row.verdict) },
+            { label: '结论', value: verdictInfo(row.verdict, row.action).label },
             { label: '置信度', value: row.confidence },
             { label: '判定方', value: deciderLabel(row.decider) },
             { label: '类型', value: kindLabel(row.kind) },
-            { label: '处置', value: actionLabel(row.action) },
+            { label: '处置', value: row.action_label || actionLabel(row.action, row.mute_minutes) },
             { label: '开销', value: row.cost_text || '—' },
             { label: '用户', value: `uid ${row.user_id}` },
             {

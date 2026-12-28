@@ -193,13 +193,36 @@ func renderAdAlertBrief(b *core.Bot, m *tg.Message, v adVerdict, act adAction,
 	}
 	sb.WriteString("🚫 ")
 	sb.WriteString(userLink(m.From.ID))
-	if s := verdictBrief(v); s != "" {
-		sb.WriteString(" · " + html.EscapeString(s))
+	brief := verdictBrief(v)
+	// 复判给出的是模型意见，最终执行还受老成员免禁言、封禁模式、联封等
+	// 影响。群内提示必须写实际执行的动作与禁言时长，不能把模型意见当成
+	// 已执行结果（曾出现提示永久禁言、实际被联封覆盖成 5 分钟）。
+	if v.Planned || v.Decider == "manual" {
+		if d := actualDispositionLabel(b, act, dryrun); d != "" {
+			if v.Planned {
+				choice := "clean"
+				if v.IsAd {
+					choice = "ad"
+				}
+				brief = soChoiceLabel(choice) + "：" + d
+			} else {
+				brief = d
+			}
+		}
+	}
+	if brief != "" {
+		sb.WriteString(" · " + html.EscapeString(brief))
 	}
 	if links := groupLinks(b, logID); links != "" {
 		sb.WriteString("\n" + links)
 	}
 	return sb.String(), nil
+}
+
+// actualDispositionLabel 按最终动作渲染实际执行的处置与禁言时长。
+func actualDispositionLabel(b *core.Bot, act adAction, dryrun bool) string {
+	name := logAction(act, dryrun)
+	return ActionLabelFor(name, actionMuteMinutes(b, b.Cache.Snap(), act))
 }
 
 // renderReviewClean 渲染复查结论为正常时的群内提示。

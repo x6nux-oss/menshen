@@ -325,6 +325,7 @@ func HandleBanCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg string
 	// 封禁动作，不是广告判定。真广告用 /banad。
 	act := adAction{Ban: true, Name: "banned"}
 	note := ApplyAction(b, target, act, conf.Dryrun)
+	act = actualAction(act, note)
 	v := adVerdict{Decider: "manual-ban",
 		Reason: fmt.Sprintf("由 %s (%d) 人工封禁", senderName(m.From), m.From.ID)}
 	logID := logAd(b, target, v, logAction(act, conf.Dryrun), note)
@@ -333,6 +334,11 @@ func HandleBanCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg string
 	text := "🚫 <b>已封禁</b> " + userLink(target.From.ID)
 	if conf.Dryrun {
 		text = "🧪 <b>演练：未真正封禁</b> " + userLink(target.From.ID)
+	} else if !act.Ban {
+		text = "❌ <b>封禁失败</b> " + userLink(target.From.ID)
+		if note != "" {
+			text += "\n<i>" + html.EscapeString(core.TruncateRunes(note, 120)) + "</i>"
+		}
 	} else if note != "" {
 		text += "\n<i>" + html.EscapeString(core.TruncateRunes(note, 120)) + "</i>"
 	}
@@ -409,7 +415,9 @@ func HandleBanAdCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg stri
 	note := ApplyAction(b, target, act, conf.Dryrun)
 	// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 	act = withPunish(act, muteSkippedBanned(note))
-	logID := logAd(b, target, v, logAction(act, conf.Dryrun), note)
+	act = actualAction(act, note)
+	logID := logAd(b, target, v, logAction(act, conf.Dryrun), note,
+		actionMuteMinutes(b, snap, act))
 
 	if !conf.Dryrun {
 		// 人工标记广告后，之前的资料放行作废：否则这份资料还能继续挡
@@ -500,6 +508,7 @@ func reviewAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, tgt *tg
 	note := ApplyAction(b, tgt, act, dryrun)
 	// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 	act = withPunish(act, muteSkippedBanned(note))
+	act = actualAction(act, note)
 	// 复查结论正常时，顺手把复判期那条还没来得及解的临时禁言解掉：
 	// 管理员多半就是看到判定正常却还禁着言，才来复查的。只有确实是
 	// 我们刚上的临时禁言才会动（见 LiftTempMuteIfFresh），别人的正式
@@ -528,7 +537,8 @@ func reviewAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, tgt *tg
 	if !dryrun && v.IsAd && v.Scope == "account" {
 		DropProfileOK(b, tgt.From.ID, "复查判为账号广告号")
 	}
-	logID := logAd(b, tgt, v, logAction(act, dryrun), logNote(act, note, dryrun))
+	logID := logAd(b, tgt, v, logAction(act, dryrun), logNote(act, note, dryrun),
+		actionMuteMinutes(b, snap, act))
 	if act.Name != "none" && !dryrun {
 		BumpAdHits(b, chatID, tgt.From.ID, 1)
 		if act.Mute || act.Ban {

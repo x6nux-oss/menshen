@@ -4,7 +4,8 @@ import { errorStatus } from '../api/client'
 import { useLogs, useMiniState } from '../api/hooks'
 import { ErrorState, Skeletons } from '../components/feedback'
 import { ListRow, SectionCard } from '../components/mobile'
-import { actionLabel, displayTz, fmtTS, kindLabel, verdictLabel } from '../lib/format'
+import { actionLabel, displayTz, fmtTS, kindLabel } from '../lib/format'
+import { verdictInfo } from '../lib/status'
 import { useNav } from '../nav'
 import { BotStatusBadge, Metric } from './shared'
 
@@ -89,8 +90,11 @@ export function OverviewPage() {
           recent.map((log) => (
             <ListRow
               key={log.id}
-              primary={`#${log.id} ${verdictLabel(log.verdict)}`}
-              secondary={[actionLabel(log.action), kindLabel(log.kind)].join(' · ')}
+              primary={`#${log.id} ${verdictInfo(log.verdict, log.action).label}`}
+              secondary={[
+                log.action_label || actionLabel(log.action, log.mute_minutes),
+                kindLabel(log.kind),
+              ].join(' · ')}
               value={fmtTS(log.created_at, tz)}
               chevron
               onClick={() => nav.push({ k: 'log', id: log.id })}

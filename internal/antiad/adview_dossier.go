@@ -278,18 +278,18 @@ func loadAppealDossier(sh *core.Shared, ap appealRec, data *appealViewData) {
 	}
 
 	// 判定流水：最近 30 条（含未处置的 none），能看出惯犯还是一次失误。
-	rows, err = sh.Store.Read.Query(`SELECT id,chat_id,verdict,confidence,action,reason,created_at
+	rows, err = sh.Store.Read.Query(`SELECT id,chat_id,verdict,confidence,action,mute_minutes,lifted_at,reason,created_at
 		FROM antiad_log WHERE bot_id=? AND user_id=? ORDER BY id DESC LIMIT ?`,
 		ap.BotID, ap.UserID, dossierLogLimit)
 	if err == nil {
 		for rows.Next() {
 			var l appealViewLog
 			if rows.Scan(&l.ID, &l.ChatID, &l.Verdict, &l.Conf, &l.Action,
-				&l.Reason, &l.At) == nil {
+				&l.MuteMinutes, &l.LiftedAt, &l.Reason, &l.At) == nil {
 				r := ref(l.ChatID)
 				l.Chat, l.ChatURL = r.Display(), r.URL()
 				l.Time = formatTS(sh, l.At)
-				l.ActionLabel = ActionLabel(l.Action)
+				l.ActionLabel = ActionLabelForRecord(l.Action, l.MuteMinutes, l.LiftedAt)
 				l.Reason = MaskSensitive(clip(l.Reason, dossierNoteLen))
 				data.Logs = append(data.Logs, l)
 			}

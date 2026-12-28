@@ -131,7 +131,14 @@ func punishEverywhere(sh *core.Shared, actor, uid int64, mode, reason string) pu
 				out.Failed = append(out.Failed, name)
 			default:
 				out.Done = append(out.Done, name)
-				logManualPunish(b, chatID, uid, act, reason)
+				muteMinutes := MuteUnknown
+				if act == "muted" {
+					muteMinutes = b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
+					if muteMinutes <= 0 {
+						muteMinutes = 0
+					}
+				}
+				logManualPunish(b, chatID, uid, act, reason, muteMinutes)
 			}
 			return
 		}
@@ -170,9 +177,9 @@ func punishInChat(b *core.Bot, conf store.BotChat, uid int64, mode string) (act 
 
 // logManualPunish 落一条人工治安处置的流水，供 /uad、/uban 与面板据此解除。
 // action 取 muted / banned（penaltyRowsActive 认这两个名字）。
-func logManualPunish(b *core.Bot, chatID, uid int64, action, reason string) {
+func logManualPunish(b *core.Bot, chatID, uid int64, action, reason string, muteMinutes int64) {
 	logAd(b, &tg.Message{Chat: &tg.Chat{ID: chatID}, From: &tg.TGUser{ID: uid}},
-		adVerdict{Decider: "manual-ban", Reason: reason}, action, "")
+		adVerdict{Decider: "manual-ban", Reason: reason}, action, "", muteMinutes)
 }
 
 // HandleGbanCommandDM 处理管理员私聊里的 /gban：写入联合封禁名单并立即执行。

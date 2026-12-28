@@ -28,13 +28,9 @@ type adAction struct {
 	// 不单列动作名：流水里仍记 deleted_muted，另在理由里注明（见 logNote）。
 	Purge bool
 	// Temp 是复判前的临时禁言，时长 tempMute（见 judgeAndAct）。
-	Temp bool
-	// MuteFor 是本动作的禁言时长：>0 为限时（如复判给的 5 分钟），
-	// mutePermanent 为永久；0 表示未指定，按本群 antiad_mute_minutes（人工
-	// 与旧路径沿用）。Temp 为真时用 tempMute，忽略本字段。
-	MuteFor time.Duration
-	Alert   bool
-	Name    string // none / alerted / deleted / muted / deleted_muted / deleted_banned
+	Temp  bool
+	Alert bool
+	Name  string // none / alerted / deleted / muted / deleted_muted / deleted_banned
 }
 
 // tempMute 是复判前临时禁言的时长。必须长过复判的最坏耗时（aiTotalBudget），
@@ -42,9 +38,15 @@ type adAction struct {
 // 给到 5 分钟：复判最坏 45 秒，但上游抖动时会重试，余量要留足。
 const tempMute = 5 * time.Minute
 
-// mutePermanent 是广告 Action.MuteFor 的永久禁言取值，区别于 0（未指定、
-// 按本群 antiad_mute_minutes）。ApplyAction 把它换算成"不带 until_date"。
-const mutePermanent time.Duration = -1
+// configuredMuteDuration 返回 bot 的 antiad_mute_minutes 对应的正式禁言时长。
+// 0 表示永久禁言（restrictChatMember 不带 until_date）；正数按分钟换算。
+func configuredMuteDuration(snap *store.Snapshot, botID int64) time.Duration {
+	minutes := snap.BotSettingInt(botID, "antiad_mute_minutes", 1440)
+	if minutes <= 0 {
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
+}
 
 // ---- 复判期的临时禁言 ----
 //
@@ -112,6 +114,8 @@ const (
 	// noteAlreadyBanned 是「对方已被封禁出群」的禁言跳过说明。它由 MuteSender
 	// 自己给出，不是 TG 的错误文本：处置链路据它把这一档记成封禁，而不是禁言。
 	noteAlreadyBanned = "对方已被封禁出群"
+	// noteMuteMootPrefix 说明这次禁言没有必要执行，act 不能把它记成已禁言。
+	noteMuteMootPrefix = "无需禁言："
 	// purgeNote 记进流水理由，标明这次连带删除了此人近期的全部消息（见 logNote）。
 	purgeNote = "连带删除此人近期全部消息"
 )
@@ -253,15 +257,9 @@ func ApplyAction(b *core.Bot, m *tg.Message, act adAction, dryrun bool) string {
 		}
 	}
 	if act.Mute {
-		d := act.MuteFor
-		switch {
-		case act.Temp:
+		d := configuredMuteDuration(b.Cache.Snap(), b.BotID())
+		if act.Temp {
 			d = tempMute
-		case d == mutePermanent:
-			d = 0 // 不带 until_date 即永久
-		case d == 0:
-			minutes := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
-			d = time.Duration(minutes) * time.Minute
 		}
 		if s := muteOrExplain(b, m.Chat.ID, m.From.ID, d); s != "" {
 			notes = append(notes, s)
@@ -401,7 +399,7 @@ func muteOrExplain(b *core.Bot, chatID, uid int64, d time.Duration) string {
 		return ""
 	}
 	if why := MuteMoot(b, chatID, uid, desc); why != "" {
-		return "无需禁言：" + why
+		return noteMuteMootPrefix + why
 	}
 	return noteMuteFailed + ": " + desc
 }
@@ -516,8 +514,8 @@ const gbanSevereLine = 2.0
 //
 // 联合封禁会把人从所有接入群一起移出，比单群禁言重得多，所以除了广告且
 // 要罚之外还要一条独立的证据线：
-//   - 复判（Planned）给了处置意见时，"永久禁言"本身就是这条线（模型明确
-//     认定为惯犯/高危害）；
+//   - 复判（Planned）给了处置意见时，模型意见为"永久禁言"本身就是这条线
+//     （模型明确认定为惯犯/高危害；实际禁言时长仍按各群设置执行）；
 //   - 初判/本地结论按置信度硬线（antiad_act_hard）。
 //
 // 危害度达到 gbanSevereLine 也单独够格。
@@ -549,6 +547,74 @@ func logAction(act adAction, dryrun bool) string {
 	return act.Name
 }
 
+// actionMuteMinutes 把动作换算成实际禁言时长（分钟）：0 = 永久，>0 = 限时，
+// MuteUnknown = 不涉及禁言。与 ApplyAction 的取值保持同一口径，落进流水后
+// 页面与告警都按它展示，不再拿当前设置或复判意见顶替。
+func actionMuteMinutes(b *core.Bot, snap *store.Snapshot, act adAction) int64 {
+	if act.Ban {
+		return MuteUnknown
+	}
+	if act.Mute {
+		if act.Temp {
+			return int64(tempMute / time.Minute)
+		}
+		return int64(configuredMuteDuration(snap, b.BotID()) / time.Minute)
+	}
+	if act.Short {
+		return int64(tempMute / time.Minute)
+	}
+	return MuteUnknown
+}
+
+// actualAction 把 ApplyAction 的失败说明反映到动作上：删除/禁言/封禁失败或
+// 免禁言时去掉对应标志并按剩余的部分重算 action 名。流水与页面展示实际
+// 执行成功的部分，失败原因仍由 note 保留，补删/补禁言按钮也不会丢失。
+func actualAction(act adAction, note string) adAction {
+	if note == "" {
+		return act
+	}
+	failed := func(prefix string) bool {
+		for _, part := range strings.Split(note, "; ") {
+			if strings.HasPrefix(part, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if failed(noteDeleteFailed) {
+		act.Delete = false
+	}
+	if failed(noteMuteFailed) || failed(noteMuteMootPrefix) {
+		act.Mute, act.Short = false, false
+	}
+	if failed(noteBanFailed) {
+		act.Ban = false
+	}
+	switch {
+	case act.Ban:
+		if act.Delete {
+			act.Name = "deleted_banned"
+		} else {
+			act.Name = "banned"
+		}
+	case act.Mute:
+		if act.Delete {
+			act.Name = "deleted_muted"
+		} else {
+			act.Name = "muted"
+		}
+	case act.Delete:
+		act.Name = "deleted"
+	case act.Short:
+		act.Name = "muted"
+	case act.Alert:
+		act.Name = "alerted"
+	default:
+		act.Name = "none"
+	}
+	return act
+}
+
 // logNote 是记进流水的处置说明：失败说明之外注明连带删除，演练期写“本应”。
 // 不进告警：告警把 note 当失败说明渲染。
 func logNote(act adAction, note string, dryrun bool) string {
@@ -565,11 +631,12 @@ func logNote(act adAction, note string, dryrun bool) string {
 // firstNote 注明复判前先做了什么：终判不认的话，删掉的消息也回不来，得留痕。
 // preNote 里带着对方已被封禁出群的说明时不再写临时禁言：那一步没做成。
 func firstNote(pre adAction, preNote string, dryrun bool) string {
+	pre = actualAction(pre, preNote)
 	var did []string
 	if pre.Delete {
 		did = append(did, "删除消息")
 	}
-	if pre.Mute && !muteSkippedBanned(preNote) {
+	if pre.Mute {
 		did = append(did, fmt.Sprintf("临时禁言 %d 分钟", tempMute/time.Minute))
 	}
 	if len(did) == 0 {
@@ -617,16 +684,18 @@ func actOnVerdict(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.M
 	// 临时禁言主动解掉：它只是复判期间的占位，让人迟迟发不了言比漏判一条
 	// 同类消息更糟（同一人另有生效处罚时 LiftTempMute 会跳过，那种禁言
 	// 来自他另一条消息）。
+	preEff := actualAction(pre, preNote)
 	todo := act
-	todo.Delete = act.Delete && !pre.Delete
-	note := joinNotes(preNote, ApplyAction(b, m, todo, dryrun))
+	todo.Delete = act.Delete && !preEff.Delete
+	applyNote := ApplyAction(b, m, todo, dryrun)
+	note := joinNotes(preNote, applyNote)
 	// 对方已被封禁出群：这一档不再降级成禁言（MuteSender 已跳过），流水也按
 	// 封禁记 —— 记成禁言后，申诉与复查会发一次权限全开，连封禁一起解掉。
-	if act.Mute && muteSkippedBanned(note) {
+	if act.Mute && muteSkippedBanned(applyNote) {
 		act = withPunish(act, true)
 	}
 	// 临时禁言那一步没做成（人已被封禁出群）时不去解除：那会发一次权限全开。
-	if pre.Mute && pre.Temp && !v.IsAd && !dryrun &&
+	if preEff.Mute && pre.Temp && !v.IsAd && !dryrun &&
 		!muteSkippedBanned(preNote) && !todo.Mute && !todo.Ban && !act.Short {
 		if LiftTempMute(b, m.Chat.ID, m.From.ID) {
 			note = joinNotes(note, "复判正常，已解除临时禁言")
@@ -644,19 +713,21 @@ func actOnVerdict(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.M
 	if !dryrun && v.IsAd && v.Scope == "account" {
 		DropProfileOK(b, m.From.ID, "资料又判为广告号")
 	}
-	if act.Short && !muteSkippedBanned(note) {
+	act = actualAction(act, applyNote)
+	if act.Short {
 		p := fmt.Sprintf("附短时禁言 %d 分钟", int(tempMute/time.Minute))
 		if dryrun {
 			p = "本应" + p
 		}
 		note = joinNotes(note, p)
 	}
-	if pre.Delete && !act.Delete {
+	if preEff.Delete && !act.Delete {
 		// 终判不删，先删掉的也回不来了：照实记成删过。
 		act.Delete, act.Name = true, "deleted"
 	}
 	logID := logAd(b, m, v, logAction(act, dryrun),
-		joinNotes(firstNote(pre, preNote, dryrun), logNote(act, note, dryrun)))
+		joinNotes(firstNote(pre, preNote, dryrun), logNote(act, note, dryrun)),
+		actionMuteMinutes(b, snap, act))
 
 	// 演练期的判定不该污染真实画像：切回正式模式后，这些人的 prior_ad_hits
 	// 应该还是干净的。复判判为正常的也不算。

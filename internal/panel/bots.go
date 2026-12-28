@@ -257,9 +257,11 @@ func showMainBotDetail(b *core.Bot, chatID, msgID, uid int64, rec *store.BotRec)
 }
 
 // botStats 汇总某个 bot 近 24 小时的送检量、命中数与开销。
+// 「送检」与 /status、Mini App 的 checked 同口径：排除 skipped（未送检）。
 func botStats(b *core.Bot, botID int64) (checked, hits, cost int64) {
 	since := time.Now().Unix() - 86400
-	b.Store.Read.QueryRow(`SELECT COUNT(*),
+	b.Store.Read.QueryRow(`SELECT
+		COALESCE(SUM(CASE WHEN verdict!='skipped' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN verdict='ad' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(quota_cost),0)
 		FROM antiad_log WHERE bot_id=? AND created_at >= ?`,

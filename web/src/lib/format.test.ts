@@ -75,6 +75,18 @@ describe('文案映射', () => {
     expect(actionLabel('custom')).toBe('custom')
   })
 
+  it('actionLabel 带实际禁言时长时与后端文案一致', () => {
+    expect(actionLabel('deleted_muted', 5)).toBe('删除消息 + 禁言 5 分钟')
+    expect(actionLabel('deleted_muted', 0)).toBe('删除消息 + 永久禁言')
+    expect(actionLabel('deleted', 5)).toBe('删除消息 + 禁言 5 分钟')
+    expect(actionLabel('muted', 5)).toBe('禁言 5 分钟')
+    expect(actionLabel('muted', 0)).toBe('永久禁言')
+    expect(actionLabel('gban_muted', 5)).toBe('联封禁言（5 分钟）')
+    expect(actionLabel('gban_muted', 0)).toBe('联封禁言（永久）')
+    expect(actionLabel('deleted_muted', -1)).toBe('删除+禁言')
+    expect(actionLabel('dryrun:deleted_muted', 5)).toBe('演练（本应删除消息 + 禁言 5 分钟）')
+  })
+
   it('deciderLabel 翻译判定来源与必封规则 id', () => {
     expect(deciderLabel('systemone')).toBe('初判模型')
     expect(deciderLabel('llm')).toBe('复判模型')

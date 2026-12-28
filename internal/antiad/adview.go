@@ -122,7 +122,8 @@ func logViewDataOf(sh *core.Shared, id int64) (map[string]any, bool) {
 		"text":       MaskSensitive(row.Text), "verdict": row.Verdict,
 		"confidence": row.Confidence,
 		"decider":    row.Decider, "kind": row.Kind,
-		"action": row.Action, "action_label": ActionLabel(row.Action),
+		"action": row.Action, "action_label": ActionLabelForRecord(row.Action, row.MuteMinutes, row.LiftedAt),
+		"mute_minutes": row.MuteMinutes, "lifted_at": row.LiftedAt,
 		"reason": MaskSensitive(row.Reason), "created": formatTS(sh, row.CreatedAt),
 		// 初判与复判各自的原始结论分开给（见 verdictStage）：页面据此对照
 		// 两级，而不是只看被复判覆盖后的最终结论。历史行可能为空。
@@ -163,21 +164,22 @@ func logViewDataOf(sh *core.Shared, id int64) (map[string]any, bool) {
 	}
 
 	logs := []map[string]any{}
-	rows, err = sh.Store.Read.Query(`SELECT id,verdict,confidence,action,created_at
+	rows, err = sh.Store.Read.Query(`SELECT id,verdict,confidence,action,mute_minutes,lifted_at,created_at
 		FROM antiad_log WHERE chat_id=? AND user_id=? ORDER BY id DESC LIMIT 30`,
 		row.ChatID, row.UserID)
 	if err == nil {
 		for rows.Next() {
 			var (
-				lid, at int64
-				verdict string
-				conf    float64
-				action  string
+				lid, at, muteMinutes, liftedAt int64
+				verdict                        string
+				conf                           float64
+				action                         string
 			)
-			if rows.Scan(&lid, &verdict, &conf, &action, &at) == nil {
+			if rows.Scan(&lid, &verdict, &conf, &action, &muteMinutes, &liftedAt, &at) == nil {
 				logs = append(logs, map[string]any{
 					"id": lid, "verdict": verdict, "confidence": conf,
-					"action": action, "action_label": ActionLabel(action),
+					"action": action, "action_label": ActionLabelForRecord(action, muteMinutes, liftedAt),
+					"mute_minutes": muteMinutes, "lifted_at": liftedAt,
 					"at": at, "time": formatTS(sh, at),
 				})
 			}
@@ -315,6 +317,8 @@ type appealViewLog struct {
 	Verdict     string  `json:"verdict"`
 	Conf        float64 `json:"confidence"`
 	Action      string  `json:"action"`
+	MuteMinutes int64   `json:"mute_minutes"`
+	LiftedAt    int64   `json:"lifted_at"`
 	ActionLabel string  `json:"action_label"`
 	Reason      string  `json:"reason"`
 	At          int64   `json:"at"`

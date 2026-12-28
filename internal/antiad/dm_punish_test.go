@@ -138,7 +138,7 @@ func TestGbanApplyHonorsStoredMode(t *testing.T) {
 	}
 	conf := testutil.ChatConfOf(t, b, -100)
 	fake.Reset()
-	if act, ok, _ := gbanApply(b, conf, 555); !ok || act != "mute" {
+	if act, _, ok, _ := gbanApply(b, conf, 555); !ok || act != "mute" {
 		t.Errorf("名单方式应覆盖群配置为禁言，得到 %s ok=%v", act, ok)
 	}
 	if fake.CountCalls("restrictChatMember") != 1 || fake.CountCalls("banChatMember") != 0 {
@@ -155,7 +155,7 @@ func TestGbanApplyHonorsStoredMode(t *testing.T) {
 	}
 	conf = testutil.ChatConfOf(t, b, -100)
 	fake.Reset()
-	if act, ok, _ := gbanApply(b, conf, 555); !ok || act != "ban" {
+	if act, _, ok, _ := gbanApply(b, conf, 555); !ok || act != "ban" {
 		t.Errorf("名单方式应覆盖群配置为封禁，得到 %s ok=%v", act, ok)
 	}
 	if fake.CountCalls("banChatMember") != 1 {
@@ -167,7 +167,7 @@ func TestGbanApplyHonorsStoredMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.Reset()
-	if act, _, _ := gbanApply(b, conf, 556); act != "mute" {
+	if act, _, _, _ := gbanApply(b, conf, 556); act != "mute" {
 		t.Errorf("不带方式的名单行应服从群配置（禁言），得到 %s", act)
 	}
 }

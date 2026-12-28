@@ -39,7 +39,7 @@ func RestrictionStatusText(sh *core.Shared, botID, uid int64) (string, [][2]stri
 				when, chatRef(snap, p.ChatID), reason)
 		case "message":
 			fmt.Fprintf(&sb, "• %s ｜ %s ｜ 群 %s\n  <i>%s</i>\n",
-				messagePenaltyName(p.Action), when, chatRef(snap, p.ChatID), reason)
+				messagePenaltyName(p.Action, p.MuteMinutes), when, chatRef(snap, p.ChatID), reason)
 		case "gban":
 			fmt.Fprintf(&sb, "• <b>全局联合封禁</b>｜ %s\n  <i>%s</i>\n", when, reason)
 			if u := mainBotUsername(snap); u != "" {
@@ -64,10 +64,13 @@ func userDeepLink(botUsername string, uid int64) string {
 }
 
 // messagePenaltyName 把消息级处罚的动作翻成禁言或封禁出群。
-func messagePenaltyName(action string) string {
+func messagePenaltyName(action string, muteMinutes int64) string {
 	a := strings.TrimPrefix(action, "dryrun:")
 	if strings.Contains(a, "banned") {
 		return "封禁出群"
+	}
+	if muteMinutes >= 0 {
+		return MuteLabel(muteMinutes)
 	}
 	return "禁言"
 }

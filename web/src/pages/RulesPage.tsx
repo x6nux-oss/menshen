@@ -513,7 +513,7 @@ function SampleRow({
         <Badge tone={sample.verdict === 'ad' ? 'ok' : 'neutral'}>
           {verdictLabel(sample.verdict)}
         </Badge>
-        <Badge tone="neutral">{actionLabel(sample.action)}</Badge>
+        <Badge tone="neutral">{sample.action_label || actionLabel(sample.action, sample.mute_minutes)}</Badge>
         <span className="ml-auto text-xs text-muted-foreground">
           {fmtTS(sample.created_at, tz)}
         </span>

@@ -12,6 +12,10 @@ import (
 func TestMessageAdHashDeletesDirectly(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
+	// 禁言时长设为 0（永久），下面确认复判给出的永久意见按设置执行。
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "0"); err != nil {
+		t.Fatal(err)
+	}
 	soN, llmN := fakeAIWith(t, b, soReply("ad", 0.95, "scam", "message"),
 		llmReplyDec(true, "scam", "message", true, muteForever))
 
@@ -41,7 +45,7 @@ func TestMessageAdHashDeletesDirectly(t *testing.T) {
 		t.Error("复判确认后应正式禁言（且命中时不先临时禁言）")
 	}
 	if _, ok := muteCalls[len(muteCalls)-1]["until_date"]; ok {
-		t.Errorf("复判给的是永久禁言，不该带 until_date：%v",
+		t.Errorf("永久禁言档不该带 until_date：%v",
 			muteCalls[len(muteCalls)-1]["until_date"])
 	}
 	_, action, reason := logRow(t, b)

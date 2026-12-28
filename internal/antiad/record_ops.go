@@ -55,7 +55,9 @@ func ManualMarkByRecord(b *core.Bot, conf store.BotChat,
 	note := ApplyAction(b, tgt, act, conf.Dryrun)
 	// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 	act = withPunish(act, muteSkippedBanned(note))
-	logID := logAd(b, tgt, v, logAction(act, conf.Dryrun), note)
+	act = actualAction(act, note)
+	logID := logAd(b, tgt, v, logAction(act, conf.Dryrun), note,
+		actionMuteMinutes(b, snap, act))
 	if !conf.Dryrun {
 		// 与群内 /banad 同语义：人工标记广告后，之前的资料放行作废。
 		// 配置台只是同一动作的另一条入口，两条路的行为必须一致 ——
@@ -268,15 +270,15 @@ func ReleaseUserInChat(b *core.Bot, chatID, uid, actor int64) (bool, string) {
 // （reviewProfileOnly），不由消息复查一并解除。
 func formalMessageMuteActive(b *core.Bot, chatID, uid int64) bool {
 	minutes := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
-	var at int64
-	err := b.Store.Read.QueryRow(`SELECT created_at FROM antiad_log
+	var at, muteMinutes int64
+	err := b.Store.Read.QueryRow(`SELECT created_at,mute_minutes FROM antiad_log
 		WHERE bot_id=? AND chat_id=? AND user_id=? AND lifted_at=0
 		AND action IN ('muted','deleted_muted') ORDER BY id DESC LIMIT 1`,
-		b.BotID(), chatID, uid).Scan(&at)
+		b.BotID(), chatID, uid).Scan(&at, &muteMinutes)
 	if err != nil {
 		return false
 	}
-	return minutes <= 0 || at+minutes*60 > time.Now().Unix()
+	return messagePenaltyActive("muted", at, muteMinutes, minutes, time.Now().Unix())
 }
 
 // MarkPenaltiesLifted 把某人在某群尚未标记解除的处罚流水标成已解除。

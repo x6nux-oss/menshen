@@ -80,6 +80,21 @@ func TestStatusCommandCountsWindow(t *testing.T) {
 	}
 }
 
+// TestBotStatsMatchesCheckedDefinition：Telegram 机器人详情页的「送检」
+// 必须与 /status、Mini App 同口径，排除未送检的 skipped 记录。
+func TestBotStatsMatchesCheckedDefinition(t *testing.T) {
+	b, _ := testutil.NewTestBot(t, 1)
+	now := time.Now().Unix()
+	seedTimedLog(t, b, now, "ad", "scam", "deleted_muted", 100)
+	seedTimedLog(t, b, now, "clean", "", "none", 20)
+	seedTimedLog(t, b, now, "skipped", "", "none", 0)
+	checked, hits, cost := botStats(b, b.BotID())
+	if checked != 2 || hits != 1 || cost != 120 {
+		t.Errorf("botStats = checked %d hits %d cost %d，期望 2/1/120",
+			checked, hits, cost)
+	}
+}
+
 // TestStatusCommandRespectsTenancy：次级管理员只看自己名下 bot 的流水，
 // 别人的记录既不进统计也不进命中类型。
 func TestStatusCommandRespectsTenancy(t *testing.T) {

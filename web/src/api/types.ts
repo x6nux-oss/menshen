@@ -234,6 +234,12 @@ export interface LogRow {
   confidence: number;
   kind: string;
   action: string;
+  /** 实际执行的禁言时长：-1 未知/不涉及，0 永久，>0 分钟。 */
+  mute_minutes?: number;
+  /** >0 表示处罚已被人工解除/申诉撤销。 */
+  lifted_at?: number;
+  /** 后端按实际动作渲染的处置文案；旧接口或 mock 可能没有。 */
+  action_label?: string;
   reason: string;
   text: string;
   decider: string;
@@ -262,6 +268,9 @@ export interface UserLogRow {
   confidence: number;
   kind: string;
   action: string;
+  mute_minutes?: number;
+  lifted_at?: number;
+  action_label?: string;
   reason: string;
   text: string;
   created_at: number;
@@ -381,6 +390,9 @@ export interface RuleSample {
   id: number;
   verdict: string;
   action: string;
+  mute_minutes?: number;
+  lifted_at?: number;
+  action_label?: string;
   kind: string;
   user_id: number;
   chat_id: number;

@@ -43,6 +43,21 @@ describe('LogDetailPage', () => {
     )
   })
 
+  it('处置文案优先使用服务端按实际禁言时长渲染的 action_label', async () => {
+    server.use(
+      http.post('*/miniapp/api/log', () =>
+        HttpResponse.json({
+          ...structuredClone(mockLogDetail),
+          mute_minutes: 5,
+          action_label: '删除消息 + 禁言 5 分钟',
+        }),
+      ),
+    )
+    renderPage(<LogDetailPage id={9812} />)
+    expect(await screen.findByText('删除消息 + 禁言 5 分钟')).toBeInTheDocument()
+    expect(screen.queryByText('删除+禁言')).not.toBeInTheDocument()
+  })
+
   it('四个主操作调用 logact 的参数正确；危险标记需确认；成功 toast 服务端 note', async () => {
     const bodies: Record<string, unknown>[] = []
     let logCalls = 0

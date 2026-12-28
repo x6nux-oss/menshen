@@ -115,11 +115,25 @@ const ACTION_LABELS: Record<string, string> = {
   undone: '已撤销',
 }
 
-/** actionLabel 处置动作文案；dryrun: 前缀渲染成 `演练:xxx` 且内层同样翻译。 */
-export function actionLabel(a: string): string {
+/** actionLabel 处置动作文案；dryrun: 前缀渲染成 `演练:xxx` 且内层同样翻译。
+ * 传入 muteMinutes（0 永久，>0 分钟）时附带实际禁言时长，与后端
+ * ActionLabelFor 的文案保持一致。 */
+export function actionLabel(a: string, muteMinutes?: number): string {
+  const mins = typeof muteMinutes === 'number' && muteMinutes >= 0 ? muteMinutes : undefined
+  if (a.startsWith('dryrun:')) {
+    if (mins !== undefined) return '演练（本应' + actionLabel(a.slice(7), mins) + '）'
+    return '演练:' + actionLabel(a.slice(7))
+  }
+  if (mins !== undefined) {
+    if (a === 'deleted_muted' || a === 'deleted') return '删除消息 + ' + muteText(mins)
+    if (a === 'muted') return muteText(mins)
+    if (a === 'gban_muted') {
+      return mins === 0 ? '联封禁言（永久）' : `联封禁言（${durationText(mins)}）`
+    }
+  }
   const known = ACTION_LABELS[a]
   if (known) return known
-  return a.startsWith('dryrun:') ? '演练:' + actionLabel(a.slice(7)) : a
+  return a
 }
 
 const DECIDER_LABELS: Record<string, string> = {

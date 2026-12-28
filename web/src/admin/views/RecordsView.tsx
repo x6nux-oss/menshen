@@ -152,8 +152,13 @@ function LogTable({
   const columns: Column<LogRow>[] = [
     { key: 'id', header: '#', width: 70, render: (row) => row.id },
     { key: 'time', header: '时间', width: 130, render: (row) => fmtTS(row.created_at, tz) },
-    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict)} /> },
-    { key: 'action', header: '处置', width: 120, render: (row) => actionLabel(row.action) },
+    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict, row.action)} /> },
+    {
+      key: 'action',
+      header: '处置',
+      width: 120,
+      render: (row) => row.action_label || actionLabel(row.action, row.mute_minutes),
+    },
     { key: 'kind', header: '类型', width: 110, render: (row) => kindLabel(row.kind) },
     { key: 'user', header: '用户', width: 110, render: (row) => `uid ${row.user_id}` },
     {
