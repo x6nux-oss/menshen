@@ -1,6 +1,7 @@
 // 名单管理测试：可见性矩阵（次级管理员只有联合封禁）、四处本地搜索
 // （过滤 + 焦点不丢）、各分段的增删参数与确认文案。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { ListsView } from '../admin/views/ListsView'
@@ -56,9 +57,9 @@ describe('ListsPage 可见性', () => {
     expect(screen.queryByRole('button', { name: '移除' })).not.toBeInTheDocument()
   })
 
-  it('主管理员有四个分段', async () => {
+  it('主管理员有五个分段', async () => {
     await renderMain()
-    for (const name of ['白名单', '资料放行', '联合封禁', '次级管理员']) {
+    for (const name of ['白名单', '内容白名单', '资料放行', '联合封禁', '次级管理员']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
   })
@@ -303,6 +304,117 @@ describe('ListsPage 写操作参数', () => {
       chat_id: 0,
       user_id: '777',
       hours: 24,
+    })
+  })
+
+  it('内容白名单：小程序列表过滤、添加与移除', async () => {
+    const bodies: Record<string, unknown>[] = []
+    capturePost('whitelist', bodies)
+    useState(
+      stateWith({
+        content_whitelist: [
+          {
+            id: 7,
+            bot_id: 1,
+            chat_id: 0,
+            kind: 'inline_bot',
+            pattern: 'demohelperbot',
+            expires_at: 0,
+            source: 'content',
+            by_uid: 100,
+            created_at: 1700000000,
+          },
+          {
+            id: 8,
+            bot_id: 0,
+            chat_id: 0,
+            kind: 'regex',
+            pattern: '值班是.*',
+            expires_at: 0,
+            source: 'content',
+            by_uid: 100,
+            created_at: 1700000000,
+          },
+        ],
+      }),
+    )
+    renderPage(<ListsPage />)
+    await screen.findByText('555 · bot 所有群')
+    fireEvent.click(screen.getByRole('button', { name: '内容白名单' }))
+
+    expect(await screen.findByText('@demohelperbot')).toBeInTheDocument()
+    expect(screen.getByText('值班是.*')).toBeInTheDocument()
+    const search = screen.getByLabelText('搜索内容白名单')
+    search.focus()
+    fireEvent.change(search, { target: { value: '内联' } })
+    expect(screen.getByText('@demohelperbot')).toBeInTheDocument()
+    expect(screen.queryByText('值班是.*')).not.toBeInTheDocument()
+    expect(search).toHaveFocus()
+
+    fireEvent.click(screen.getByRole('button', { name: '新增' }))
+    expect(await screen.findByText('加入内容白名单')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('内联 bot（@username 或 user_id）'), {
+      target: { value: '@DemoHelperBot' },
+    })
+    fireEvent.change(screen.getByLabelText('chat_id（0 = 该 bot 所有群）'), {
+      target: { value: '-1009' },
+    })
+    fireEvent.change(screen.getByLabelText('小时（留空 = 永久）'), {
+      target: { value: '24' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '加入' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual({
+      action: 'add_content',
+      bot_id: 1,
+      chat_id: -1009,
+      kind: 'inline_bot',
+      pattern: '@DemoHelperBot',
+      hours: 24,
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    fireEvent.click((await screen.findAllByRole('button', { name: '移除' }))[0])
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toEqual({ action: 'remove_content', id: 7 })
+  })
+
+  it('内容白名单：桌面端切换正则类型并添加', async () => {
+    const bodies: Record<string, unknown>[] = []
+    capturePost('whitelist', bodies)
+    useState(
+      stateWith({
+        content_whitelist: [
+          {
+            id: 7,
+            bot_id: 1,
+            chat_id: 0,
+            kind: 'inline_bot',
+            pattern: 'demohelperbot',
+            expires_at: 0,
+            source: 'content',
+            by_uid: 100,
+            created_at: 1700000000,
+          },
+        ],
+      }),
+    )
+    renderPage(<ListsView main section="content" />)
+    expect(await screen.findByText('@demohelperbot')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('combobox', { name: '类型' }))
+    await userEvent.click(await screen.findByRole('option', { name: '正则匹配' }))
+    fireEvent.change(screen.getByLabelText('正则（RE2）'), {
+      target: { value: '公告.*值班是' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '加入' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual({
+      action: 'add_content',
+      bot_id: 0,
+      chat_id: 0,
+      kind: 'regex',
+      pattern: '公告.*值班是',
+      hours: 0,
     })
   })
 

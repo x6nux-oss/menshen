@@ -93,6 +93,7 @@ tag 与 `version` 不一致时直接失败。推 main 与 PR 只检查、构建�
 | `bots` / `bot_chats` / `bot_settings` | 接入的 bot、它的生效群与每群行为、per-bot 阈值覆盖 |
 | `admins` | 次级管理员。主管理员**不在这里**，他只存在于配置文件 |
 | `gban` / `join_mutes` | 联合封禁名单、进群冷判定的限制记录 |
+| `ad_whitelist` / `ad_content_whitelist` | 用户白名单，以及按正则 / 内联 bot（`via_bot`）放行的内容白名单 |
 | `ad_hashes` | 消息级广告的内容指纹（按 bot），同样的内容再出现直接删 |
 | `alert_cleanup` | 待撤回的群内告警 |
 

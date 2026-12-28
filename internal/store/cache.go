@@ -318,6 +318,28 @@ type WhiteRec struct {
 	CreatedAt int64
 }
 
+const (
+	// ContentWhiteRegex 按 judgingText 做 RE2 正则匹配。
+	ContentWhiteRegex = "regex"
+	// ContentWhiteInlineBot 按 via_bot（内联消息来源 bot）匹配。
+	ContentWhiteInlineBot = "inline_bot"
+)
+
+// ContentWhiteRec 是 ad_content_whitelist 的一行：按内容或内联来源放行。
+// Re 只在 Kind=regex 且编译成功时有值。
+type ContentWhiteRec struct {
+	ID        int64
+	BotID     int64
+	ChatID    int64
+	Kind      string
+	Pattern   string
+	ExpiresAt int64
+	Source    string
+	ByUID     int64
+	CreatedAt int64
+	Re        *regexp.Regexp
+}
+
 // AdRuleRec 是 ad_rules 的一行：AI 总结的必封正则规则。
 //
 // Re 是 Pattern 预编译后的结果，只在快照里存活；Pattern 编译失败的行走
@@ -378,6 +400,8 @@ type Snapshot struct {
 	GbanOwnBans  map[int64]map[int64]GbanRec
 	// Whitelist 是申诉解禁 / /white 产生的白名单，量小，线性扫即可。
 	Whitelist []WhiteRec
+	// ContentWhitelist 是按消息正则或内联 bot 放行的内容白名单。
+	ContentWhitelist []ContentWhiteRec
 
 	// ProfileOK 是资料被复判临时放行的账号（见 antiad.GrantProfileOK）。
 	ProfileOK []ProfileOKRec
@@ -645,6 +669,9 @@ func (c *Cache) Reload() error {
 		return err
 	}
 	if err := c.loadAdRules(snap, tx); err != nil {
+		return err
+	}
+	if err := c.loadContentWhitelist(snap, tx); err != nil {
 		return err
 	}
 
@@ -933,6 +960,35 @@ func (c *Cache) loadTenancy(snap *Snapshot, q rowQueryer) error {
 			snap.GbanOwnBans[ownerID] = map[int64]GbanRec{}
 		}
 		snap.GbanOwnBans[ownerID][g.UserID] = g
+	}
+	return rows.Err()
+}
+
+// loadContentWhitelist 加载内容白名单，按 id 升序。正则编译失败的行跳过
+// 并告警，与 ad_rules 同口径：一条坏正则不该让整份快照加载失败。
+func (c *Cache) loadContentWhitelist(snap *Snapshot, q rowQueryer) error {
+	rows, err := q.Query(`SELECT id,bot_id,chat_id,kind,pattern,expires_at,
+		source,by_uid,created_at FROM ad_content_whitelist ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w ContentWhiteRec
+		if err := rows.Scan(&w.ID, &w.BotID, &w.ChatID, &w.Kind, &w.Pattern,
+			&w.ExpiresAt, &w.Source, &w.ByUID, &w.CreatedAt); err != nil {
+			return err
+		}
+		if w.Kind == ContentWhiteRegex {
+			re, err := regexp.Compile(w.Pattern)
+			if err != nil {
+				slog.Warn("配置：内容白名单正则编译失败，已跳过",
+					"id", w.ID, "pattern", w.Pattern, "err", err)
+				continue
+			}
+			w.Re = re
+		}
+		snap.ContentWhitelist = append(snap.ContentWhitelist, w)
 	}
 	return rows.Err()
 }

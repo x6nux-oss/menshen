@@ -4,14 +4,14 @@ import { Badge, Button, Checkbox, Input, Label, Select, SelectContent, SelectIte
 import { useAdminMutation, useGbanMutation, useGbanOwnMutation, useWhitelistMutation } from '../../api/mutations'
 import { useMiniState } from '../../api/hooks'
 import { filterRows, gbanKey, profileOKKey, whiteKey } from '../../lib/filters'
-import { fmtTSFull, whiteSourceLabel } from '../../lib/format'
+import { contentWhiteKindLabel, fmtTSFull, whiteSourceLabel } from '../../lib/format'
 import { ChatRef, SearchField } from '../../components/mobile'
 import { CardBlock, DataTable, PageHeader, Toolbar } from '../components'
 import type { Column } from '../components'
 import { useRunFeedback } from '../feedback'
-import type { AdminRow, GbanRow, ProfileOKRow, WhiteRow } from '../../api/types'
+import type { AdminRow, ContentWhiteKind, ContentWhiteRow, GbanRow, ProfileOKRow, WhiteRow } from '../../api/types'
 
-type Seg = 'white' | 'profile' | 'gban' | 'admins'
+type Seg = 'white' | 'content' | 'profile' | 'gban' | 'admins'
 
 export function ListsView({ section, main }: { section?: string; main: boolean }) {
   const state = useMiniState(true)
@@ -22,17 +22,21 @@ export function ListsView({ section, main }: { section?: string; main: boolean }
 
   return (
     <>
-      <PageHeader title="名单管理" subtitle="白名单、资料放行、联合封禁与次级管理员的集中入口" />
+      <PageHeader title="名单管理" subtitle="白名单、内容白名单、资料放行、联合封禁与次级管理员的集中入口" />
       {main ? (
         <Tabs value={effective} onValueChange={(v) => setSeg(v as Seg)}>
           <TabsList className="mb-4">
             <TabsTrigger value="white">白名单</TabsTrigger>
+            <TabsTrigger value="content">内容白名单</TabsTrigger>
             <TabsTrigger value="profile">资料放行</TabsTrigger>
             <TabsTrigger value="gban">联合封禁</TabsTrigger>
             <TabsTrigger value="admins">次级管理员</TabsTrigger>
           </TabsList>
           <TabsContent value="white">
             <WhitelistSection />
+          </TabsContent>
+          <TabsContent value="content">
+            <ContentWhitelistSection />
           </TabsContent>
           <TabsContent value="profile">
             <ProfileSection />
@@ -53,7 +57,9 @@ export function ListsView({ section, main }: { section?: string; main: boolean }
 
 function normalizeSeg(section: string | undefined, main: boolean): Seg {
   if (!main) return 'gban'
-  if (section === 'white' || section === 'profile' || section === 'gban' || section === 'admins') return section
+  if (section === 'white' || section === 'content' || section === 'profile' || section === 'gban' || section === 'admins') {
+    return section
+  }
   return 'white'
 }
 
@@ -188,6 +194,168 @@ function WhitelistSection() {
         rows={rows}
         rowKey={(row) => `${row.bot_id}:${row.chat_id}:${row.user_id}:${row.source}`}
         empty={<span className="text-[13px] text-muted-foreground">白名单为空。</span>}
+        columns={columns}
+      />
+    </>
+  )
+}
+
+function ContentWhitelistSection() {
+  const state = useMiniState(true)
+  const run = useRunFeedback()
+  const mut = useWhitelistMutation()
+  const [q, setQ] = useState('')
+  const [botId, setBotId] = useState(0)
+  const [kind, setKind] = useState<ContentWhiteKind>('inline_bot')
+  const [pattern, setPattern] = useState('')
+  const [chatId, setChatId] = useState('0')
+  const [hours, setHours] = useState('0')
+
+  if (!state.data) return null
+  const { content_whitelist: contentWhite, bots, tz_name } = state.data
+  const rows = filterRows(contentWhite, q, (row) =>
+    `${contentWhiteKindLabel(row.kind)} ${row.pattern} ${row.bot_id} ${row.chat_id} ${row.source}`,
+  )
+
+  const columns: Column<ContentWhiteRow>[] = [
+    { key: 'kind', header: '类型', width: 90, render: (row) => contentWhiteKindLabel(row.kind) },
+    {
+      key: 'pattern',
+      header: '内容',
+      render: (row) => (
+        <span className="font-mono text-[12.5px]">
+          {row.kind === 'inline_bot' && !/^\d+$/.test(row.pattern) ? `@${row.pattern}` : row.pattern}
+        </span>
+      ),
+    },
+    {
+      key: 'scope',
+      header: '范围',
+      render: (row) => (
+        <>
+          {row.bot_id === 0
+            ? '全平台'
+            : (bots.find((b) => b.bot_id === row.bot_id)?.label ?? `bot ${row.bot_id}`)}
+          {' · '}
+          {row.chat_id === 0 ? (
+            '所有群'
+          ) : (
+            <ChatRef name={row.chat} url={row.chat_url} fallback={row.chat_id} />
+          )}
+        </>
+      ),
+    },
+    {
+      key: 'expires',
+      header: '到期',
+      width: 170,
+      render: (row) => (row.expires_at > 0 ? fmtTSFull(row.expires_at, tz_name) : '永久'),
+    },
+    {
+      key: 'actions',
+      header: '',
+      width: 80,
+      render: (row) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-destructive hover:text-destructive"
+          disabled={mut.isPending}
+          onClick={() => run(mut.mutateAsync({ action: 'remove_content', id: row.id }), '已移除')}
+        >
+          移除
+        </Button>
+      ),
+    },
+  ]
+
+  const valid =
+    pattern.trim() !== '' &&
+    /^-?\d+$/.test(chatId.trim()) &&
+    /^\d+$/.test(hours.trim())
+
+  return (
+    <>
+      <CardBlock title="加入内容白名单">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex min-w-[160px] flex-col gap-1">
+            <Label htmlFor="content-bot">机器人</Label>
+            <Select value={String(botId)} onValueChange={(v) => setBotId(Number(v))}>
+              <SelectTrigger id="content-bot" aria-label="机器人">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="0">全平台</SelectItem>
+                {bots.map((b) => (
+                  <SelectItem key={b.bot_id} value={String(b.bot_id)}>
+                    {b.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex min-w-[150px] flex-col gap-1">
+            <Label htmlFor="content-kind">类型</Label>
+            <Select value={kind} onValueChange={(v) => setKind(v as ContentWhiteKind)}>
+              <SelectTrigger id="content-kind" aria-label="类型">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inline_bot">内联 bot（via_bot）</SelectItem>
+                <SelectItem value="regex">正则匹配</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+            <Label htmlFor="content-pattern">
+              {kind === 'regex' ? '正则（RE2）' : '内联 bot（@username 或 user_id）'}
+            </Label>
+            <Input
+              id="content-pattern"
+              value={pattern}
+              onChange={(e) => setPattern(e.target.value)}
+            />
+          </div>
+          <div className="flex w-[180px] flex-col gap-1">
+            <Label htmlFor="content-chat">chat_id（0=所有群）</Label>
+            <Input id="content-chat" value={chatId} onChange={(e) => setChatId(e.target.value)} />
+          </div>
+          <div className="flex w-[130px] flex-col gap-1">
+            <Label htmlFor="content-hours">小时（0=永久）</Label>
+            <Input id="content-hours" value={hours} onChange={(e) => setHours(e.target.value)} />
+          </div>
+          <Button
+            disabled={!valid || mut.isPending}
+            onClick={() => {
+              run(
+                mut.mutateAsync({
+                  action: 'add_content',
+                  bot_id: botId,
+                  chat_id: Number(chatId),
+                  kind,
+                  pattern: pattern.trim(),
+                  hours: Number(hours),
+                }),
+                '已加入内容白名单',
+              )
+              setPattern('')
+            }}
+          >
+            加入
+          </Button>
+        </div>
+        <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+          命中即跳过反广告判定、不调用 AI。正则匹配送检正文（含按钮 / 链接 / via_bot 标注，不含本群引用），
+          不能匹配空文本；内联 bot 按 via_bot 放行。仅对之后的消息生效。
+        </p>
+      </CardBlock>
+      <Toolbar>
+        <SearchField value={q} onChange={setQ} placeholder="搜索类型 / 内容 / 范围" className="max-w-[320px]" />
+      </Toolbar>
+      <DataTable
+        rows={rows}
+        rowKey={(row) => row.id}
+        empty={<span className="text-[13px] text-muted-foreground">内容白名单为空。</span>}
         columns={columns}
       />
     </>

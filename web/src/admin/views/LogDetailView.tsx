@@ -73,6 +73,19 @@ export function LogDetailView({ id }: { id: number }) {
             <Button size="sm" variant="outline" disabled={actMut.isPending} onClick={() => act('review', '已发起 AI 复查')}>
               AI 复查
             </Button>
+            {row.verdict === 'ad' && row.action !== 'undone' && (
+              <ConfirmButton
+                size="small"
+                variant="outlined"
+                title="标记为非广告"
+                description="撤销这条广告判定与相应限制，并把它作为非广告反例；相同内容之后不再直接按广告删除。"
+                confirmLabel="标记"
+                disabled={actMut.isPending}
+                onConfirm={() => act('undo', '已标记为非广告')}
+              >
+                标记为非广告
+              </ConfirmButton>
+            )}
             <Button size="sm" variant="outline" disabled={actMut.isPending} onClick={() => act('unmute', '已解除限制')}>
               解封
             </Button>
@@ -130,7 +143,7 @@ export function LogDetailView({ id }: { id: number }) {
         }
       >
         <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-          处置会立即作用到群组。解封与加白对之后 24 小时内的发言生效；「AI 写规则」围绕本条原文提炼正则。
+          处置会立即作用到群组。「标记为非广告」撤销判定并解除限制；解封与加白对之后 24 小时内的发言生效；「AI 写规则」围绕本条原文提炼正则。
         </p>
       </CardBlock>
 

@@ -276,6 +276,7 @@ export const mockState: State = {
       by_uid: 100,
     },
   ],
+  content_whitelist: [],
   profile_ok: [
     {
       bot_id: 1,

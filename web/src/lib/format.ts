@@ -112,7 +112,7 @@ const ACTION_LABELS: Record<string, string> = {
   gban_muted: '联封禁言',
   gban_banned: '联封出群',
   alerted: '仅告警',
-  undone: '已撤销',
+  undone: '已标记非广告',
 }
 
 /** actionLabel 处置动作文案；dryrun: 前缀渲染成 `演练:xxx` 且内层同样翻译。 */
@@ -154,6 +154,16 @@ const WHITE_SOURCE_LABELS: Record<string, string> = {
 /** whiteSourceLabel 白名单来源文案；未知值原样返回，空值显示 —。 */
 export function whiteSourceLabel(s: string): string {
   return WHITE_SOURCE_LABELS[s] || s || '—'
+}
+
+const CONTENT_KIND_LABELS: Record<string, string> = {
+  regex: '正则',
+  inline_bot: '内联 bot',
+}
+
+/** contentWhiteKindLabel 内容白名单类型文案；未知值原样返回。 */
+export function contentWhiteKindLabel(kind: string): string {
+  return CONTENT_KIND_LABELS[kind] || kind || '—'
 }
 
 const KIND_LABELS: Record<string, string> = {

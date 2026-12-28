@@ -428,6 +428,22 @@ CREATE TABLE IF NOT EXISTS ad_whitelist (
   PRIMARY KEY (bot_id, chat_id, user_id)
 );
 
+-- 内容白名单：判定前按消息文本正则或内联 bot 直接放行，不占 AI 调用。
+-- 范围与 ad_whitelist 相同：bot_id=0 全平台；chat_id=0 该 bot 所有群；
+-- expires_at=0 永久。kind=regex 时 pattern 是 RE2 正则；kind=inline_bot
+-- 时 pattern 是去 @、转小写的 bot username 或数字 user_id。
+CREATE TABLE IF NOT EXISTS ad_content_whitelist (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id     INTEGER NOT NULL DEFAULT 0,
+  chat_id    INTEGER NOT NULL DEFAULT 0,
+  kind       TEXT    NOT NULL DEFAULT 'regex',
+  pattern    TEXT    NOT NULL,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  source     TEXT    NOT NULL DEFAULT '',
+  by_uid     INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+
 -- profile_ok：复判确认「资料本身没问题」的账号，到期前不再因资料被判广告。
 -- 与白名单不同：它只免掉「账号资料」这一路的嫌疑，正文、引用、历史照常判断。
 -- phash 绑定当时那份资料（用户名/昵称/简介），改过就重新判；时长由复判模型
@@ -878,6 +894,8 @@ func ensureIndexes(db *sql.DB) error {
 		// (bot_id,user_id) 时 SQLite 得把名下全部申诉排序后再截断。
 		`CREATE INDEX IF NOT EXISTS idx_appeal_bot_id ON appeals(bot_id, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_aw_expires ON ad_whitelist(expires_at)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_acw_scope ON ad_content_whitelist(bot_id, chat_id, kind, pattern)`,
+		`CREATE INDEX IF NOT EXISTS idx_acw_expires ON ad_content_whitelist(expires_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gban_created ON gban(created_at)`,
 	}
 	for _, q := range stmts {

@@ -487,6 +487,7 @@ func miniState(sh *core.Shared, w http.ResponseWriter, uid int64, username strin
 		out["settings_set"] = miniSettingsSet(sh)
 	}
 	out["whitelist"] = miniWhitelistRows(sh, uid, main)
+	out["content_whitelist"] = miniContentWhitelistRows(sh, uid, main)
 	out["profile_ok"] = miniProfileOKRows(sh, uid, main)
 
 	// 全局联合封禁组对所有管理员开放（共同维护的名单），专属组按人给。
@@ -670,6 +671,32 @@ func miniWhitelistRows(sh *core.Shared, uid int64, main bool) []map[string]any {
 		m := map[string]any{
 			"bot_id": w.BotID, "chat_id": w.ChatID, "user_id": w.UserID,
 			"expires_at": w.ExpiresAt, "source": w.Source, "by_uid": w.ByUID,
+		}
+		if w.ChatID != 0 {
+			addChatRef(m, sh, w.ChatID)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// miniContentWhitelistRows 是内容白名单（正则 / 内联 bot）的可见部分：
+// 主管理员看全部，次级管理员只看自己有权管理的 bot 的行；全平台行只给
+// 主管理员。
+func miniContentWhitelistRows(sh *core.Shared, uid int64, main bool) []map[string]any {
+	now := time.Now().Unix()
+	out := []map[string]any{}
+	for _, w := range sh.Cache.Snap().ContentWhitelist {
+		if w.ExpiresAt != 0 && w.ExpiresAt <= now {
+			continue
+		}
+		if !main && (w.BotID == 0 || !sh.CanManageBot(uid, w.BotID)) {
+			continue
+		}
+		m := map[string]any{
+			"id": w.ID, "bot_id": w.BotID, "chat_id": w.ChatID,
+			"kind": w.Kind, "pattern": w.Pattern, "expires_at": w.ExpiresAt,
+			"source": w.Source, "by_uid": w.ByUID, "created_at": w.CreatedAt,
 		}
 		if w.ChatID != 0 {
 			addChatRef(m, sh, w.ChatID)
@@ -1229,15 +1256,18 @@ func miniWhitelist(sh *core.Shared, w http.ResponseWriter, uid int64, body map[s
 	botID := miniInt(body, "bot_id")
 	chatID := miniInt(body, "chat_id")
 	target := miniInt(body, "user_id")
-	if botID != 0 && !sh.CanManageBot(uid, botID) {
-		miniErr(w, http.StatusForbidden, "无权管理该 bot")
-		return
+	action := miniStr(body, "action")
+	if action != "remove_content" {
+		if botID != 0 && !sh.CanManageBot(uid, botID) {
+			miniErr(w, http.StatusForbidden, "无权管理该 bot")
+			return
+		}
+		if botID == 0 && !sh.IsMain(uid) {
+			miniErr(w, http.StatusForbidden, "全平台白名单只有主管理员能写")
+			return
+		}
 	}
-	if botID == 0 && !sh.IsMain(uid) {
-		miniErr(w, http.StatusForbidden, "全平台白名单只有主管理员能写")
-		return
-	}
-	switch miniStr(body, "action") {
+	switch action {
 	case "add":
 		if target == 0 {
 			miniErr(w, http.StatusBadRequest, "user_id 无效")
@@ -1254,6 +1284,37 @@ func miniWhitelist(sh *core.Shared, w http.ResponseWriter, uid int64, body map[s
 		}
 	case "remove":
 		if err := antiad.RemoveWhitelist(sh, botID, chatID, target); err != nil {
+			miniFail(w, err, "删除失败")
+			return
+		}
+	case "add_content":
+		hours := miniInt(body, "hours")
+		var ttl time.Duration
+		if hours > 0 {
+			ttl = time.Duration(hours) * time.Hour
+		}
+		if err := antiad.AddContentWhitelist(sh, botID, chatID,
+			miniStr(body, "kind"), miniStr(body, "pattern"), ttl, uid); err != nil {
+			miniFail(w, err, "写入失败")
+			return
+		}
+	case "remove_content":
+		id := miniInt(body, "id")
+		rec, ok := antiad.ContentWhitelistByID(sh, id)
+		if !ok {
+			miniErr(w, http.StatusNotFound, "内容白名单不存在")
+			return
+		}
+		if rec.BotID == 0 {
+			if !sh.IsMain(uid) {
+				miniErr(w, http.StatusForbidden, "全平台白名单只有主管理员能操作")
+				return
+			}
+		} else if !sh.CanManageBot(uid, rec.BotID) {
+			miniErr(w, http.StatusForbidden, "无权管理该 bot")
+			return
+		}
+		if err := antiad.RemoveContentWhitelist(sh, id); err != nil {
 			miniFail(w, err, "删除失败")
 			return
 		}
@@ -1677,11 +1738,11 @@ func miniLogact(sh *core.Shared, w http.ResponseWriter, r *http.Request,
 	id := miniInt(body, "id")
 	action := miniStr(body, "action")
 	clauseWhere, clauseArgs := miniBotsClause(sh, uid, sh.IsMain(uid))
-	row := sh.Store.Read.QueryRow(`SELECT bot_id,chat_id,user_id,message_id,text,action
+	row := sh.Store.Read.QueryRow(`SELECT bot_id,chat_id,user_id,message_id,text,action,verdict
 		FROM antiad_log WHERE id=?`+clauseWhere, append([]any{id}, clauseArgs...)...)
 	var botID, chatID, userID, msgID int64
-	var text, rowAction string
-	if row.Scan(&botID, &chatID, &userID, &msgID, &text, &rowAction) != nil {
+	var text, rowAction, rowVerdict string
+	if row.Scan(&botID, &chatID, &userID, &msgID, &text, &rowAction, &rowVerdict) != nil {
 		miniErr(w, http.StatusNotFound, "记录不存在")
 		return
 	}
@@ -1714,6 +1775,28 @@ func miniLogact(sh *core.Shared, w http.ResponseWriter, r *http.Request,
 	}
 
 	switch action {
+	case "undo":
+		// 人工标记为非广告：与 Telegram 告警卡片的「误判」同一套闭环 ——
+		// 改判 undone、撤内容哈希、回退命中数、撤派生的联合封禁并解除
+		// 本群限制。数据侧改判与 TG 侧解除是否成功分开告知。
+		if rowVerdict != "ad" {
+			miniErr(w, http.StatusBadRequest, "该记录不是广告判定，无需标记为非广告")
+			return
+		}
+		full, ok2 := antiad.LoadAdLog(sh.Store, id)
+		if !ok2 {
+			miniErr(w, http.StatusNotFound, "记录不存在")
+			return
+		}
+		lifted, ok3, desc := antiad.UndoVerdict(inst, full, uid)
+		note := "已标记为非广告"
+		if !ok3 {
+			note += "，但解除限制失败：" + core.TruncateRunes(desc, 60)
+		} else if lifted != "" {
+			note += "；已撤除" + lifted
+		}
+		miniOK(w, map[string]any{"ok": true, "note": note})
+		return
 	case "review":
 		if !antiad.ReviewByRecord(inst, conf, chatID, userID, uid) {
 			miniErr(w, http.StatusBadRequest, "该用户在本群没有留底消息，无法复查")

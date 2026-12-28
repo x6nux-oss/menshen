@@ -91,6 +91,24 @@ describe('LogDetailPage', () => {
     expect(bodies[3]).toEqual({ id: 9812, action: 'ban' })
   })
 
+  it('标记为非广告需确认，并携带 undo 调用 logact', async () => {
+    const bodies: Record<string, unknown>[] = []
+    server.use(
+      http.post('*/miniapp/api/logact', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json({ ok: true, note: '已标记为非广告' })
+      }),
+    )
+    renderPage(<LogDetailPage id={9812} />)
+    fireEvent.click(await screen.findByRole('button', { name: '标记为非广告' }))
+    expect(
+      await screen.findByText('撤销这条广告判定与相应限制，并把它作为非广告反例；相同内容之后不再直接按广告删除。'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual({ id: 9812, action: 'undo' })
+  })
+
   it('主管理员才见联合封禁/解除联合封禁，且都需危险确认', async () => {
     const bodies: Record<string, unknown>[] = []
     server.use(

@@ -212,6 +212,11 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 	}
 
 	snap := b.Cache.Snap()
+	// 内容白名单排在豁免、必封规则、内容哈希与 AI 之前：命中的正常消息
+	// （例如公开内联 bot 卡片）完全不送检、不处置。范围与用户白名单同一套。
+	if contentWhitelisted(snap, b.BotID(), m.Chat.ID, m, judgingText(m), time.Now().Unix()) {
+		return
+	}
 	// 纯图/贴纸配了 OCR 或识图模型才判（识图在判定 worker 里做，见 judgeAndAct）。
 	if _, seeable := visualOf(m); text == "" && !(seeable && visionOn(snap)) {
 		return

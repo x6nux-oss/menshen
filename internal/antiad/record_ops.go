@@ -114,8 +114,6 @@ func UndoVerdict(b *core.Bot, r AdLogRow, actor int64) (lifted string, ok bool, 
 	reason := appendNote(r.Reason, "管理员标记误判")
 	if r.Action != "undone" {
 		UpdateAdLog(b, r.ID, "undone", reason)
-		// 同样的内容别再被当成广告直接删（见内容哈希）。
-		ForgetAdHash(b, r.Text)
 		// 只有当初真的加过 ad_hits 的记录才能减：join_muted / prewarm_* /
 		// join_checked 与 /ban（manual-ban）都不计入，dryrun: 什么都没执行；
 		// 无条件递减会把这些人的真实命中数抹掉。
@@ -123,6 +121,9 @@ func UndoVerdict(b *core.Bot, r AdLogRow, actor int64) (lifted string, ok bool, 
 			BumpAdHits(b, r.ChatID, r.UserID, -1)
 		}
 	}
+	// 同样的内容别再被当成广告直接删（见内容哈希）。即使已标记过误判也
+	// 执行一次按 log_id 清理，可修复旧记录残留的哈希。
+	forgetAdHashForRecord(b, r.Text, r.ID)
 
 	var names []string
 	if b.IsStaff(actor) {

@@ -28,6 +28,12 @@ interface ActionSpec {
 
 const PRIMARY_ACTIONS: ActionSpec[] = [
   { action: 'review', label: 'AI 复查' },
+  {
+    action: 'undo',
+    label: '标记为非广告',
+    confirmTitle: '标记为非广告？',
+    confirmDescription: '撤销这条广告判定与相应限制，并把它作为非广告反例；相同内容之后不再直接按广告删除。',
+  },
   { action: 'unmute', label: '解封（判定维持）' },
   { action: 'white', label: '加白名单 24h' },
   {
@@ -56,10 +62,10 @@ const GBAN_ACTIONS: ActionSpec[] = [
   },
 ]
 
-/** 底部操作栏兜底高度：普通管理员 4 按钮约 170px；主管理员 6 按钮 ≥210px。
+/** 底部操作栏兜底高度：普通管理员 5 按钮约 210px；主管理员 8 按钮 ≥250px。
  * 有 ResizeObserver 时以实测为准（useBarReserve），这里只是 jsdom 等环境的保底。 */
-const BAR_FALLBACK = 170
-const BAR_FALLBACK_MAIN = 210
+const BAR_FALLBACK = 210
+const BAR_FALLBACK_MAIN = 250
 
 export function LogDetailPage({ id }: { id: number }) {
   const nav = useNav()
@@ -80,6 +86,10 @@ export function LogDetailPage({ id }: { id: number }) {
   const l = log.data
   const tz = state.data ? displayTz(state.data) : undefined
   const chat = state.data?.chats.find((c) => c.chat_id === l.chat_id)
+  const primaryActions =
+    l.verdict === 'ad' && l.action !== 'undone'
+      ? PRIMARY_ACTIONS
+      : PRIMARY_ACTIONS.filter((spec) => spec.action !== 'undo')
 
   const run = (spec: ActionSpec) => {
     return async () => {
@@ -186,7 +196,7 @@ export function LogDetailPage({ id }: { id: number }) {
         className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-card px-2.5 pt-1.5 pb-[calc(6px+env(safe-area-inset-bottom))]"
       >
         <div className="flex flex-wrap gap-1.5">
-          {PRIMARY_ACTIONS.map((spec) => (
+          {primaryActions.map((spec) => (
             <Button
               key={spec.action}
               variant="outline"
@@ -224,8 +234,8 @@ export function LogDetailPage({ id }: { id: number }) {
             ))}
         </div>
         <p className="mt-1 text-[11px] leading-[1.5] text-muted-foreground">
-          复查结果发到群里（受群内静默开关约束）；人工标记与群内 /ban 命令同效；
-          AI 写规则围绕本条原文生成候选。
+          复查结果发到群里（受群内静默开关约束）；「标记为非广告」会撤销判定并解除限制；
+          人工标记与群内 /ban 命令同效；AI 写规则围绕本条原文生成候选。
         </p>
       </div>
     </div>

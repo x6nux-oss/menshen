@@ -1,9 +1,9 @@
 // 名单管理：
-// - 主管理员：白名单 / 资料放行 / 联合封禁 / 次级管理员 四个分段；
+// - 主管理员：白名单 / 内容白名单 / 资料放行 / 联合封禁 / 次级管理员；
 //   次级管理员只显示联合封禁一个分段，服务端仍是唯一裁决方。
-// - 四处本地搜索（白名单 / 资料放行 / 全局组 / 专属组）全部受控：输入即时过滤，
-//   不整页重建、焦点不丢。
-// - 顶部新增按钮按当前分段打开抽屉：白名单 / 全局组 / 专属组 / 管理员。
+// - 本地搜索（白名单 / 内容白名单 / 资料放行 / 全局组 / 专属组）全部受控：
+//   输入即时过滤，不整页重建、焦点不丢。
+// - 顶部新增按钮按当前分段打开抽屉：白名单 / 内容白名单 / 全局组 / 专属组 / 管理员。
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { errorStatus } from '../api/client'
@@ -15,7 +15,17 @@ import {
   useOptimisticMiniMutation,
   useWhitelistMutation,
 } from '../api/mutations'
-import type { AdminRow, Bot, Chat, GbanRow, ProfileOKRow, State, WhiteRow } from '../api/types'
+import type {
+  AdminRow,
+  Bot,
+  Chat,
+  ContentWhiteKind,
+  ContentWhiteRow,
+  GbanRow,
+  ProfileOKRow,
+  State,
+  WhiteRow,
+} from '../api/types'
 import { ErrorState, Skeletons, useToast } from '../components/feedback'
 import {
   ChatRef,
@@ -33,10 +43,10 @@ import { Input } from '../components/ui/input'
 import { Label } from '../components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { filterRows, gbanKey, profileOKKey, whiteKey } from '../lib/filters'
-import { displayTz, fmtTS, meLabel, whiteSourceLabel } from '../lib/format'
+import { contentWhiteKindLabel, displayTz, fmtTS, meLabel, whiteSourceLabel } from '../lib/format'
 import { usePageParam } from '../nav'
 
-const MAIN_SECTIONS = ['white', 'profile', 'gban', 'admins'] as const
+const MAIN_SECTIONS = ['white', 'content', 'profile', 'gban', 'admins'] as const
 type MainSection = (typeof MAIN_SECTIONS)[number]
 
 function isMainSection(value: string | undefined): value is MainSection {
@@ -55,6 +65,23 @@ function ScopeText({ w }: { w: WhiteRow }) {
   return (
     <>
       群 <ChatRef name={w.chat} url={w.chat_url} fallback={w.chat_id} />
+    </>
+  )
+}
+
+/** ContentPattern 文本展示：内联 bot 补回 @；数字 user_id 仍按原样显示。 */
+function contentPatternText(w: Pick<ContentWhiteRow, 'kind' | 'pattern'>): string {
+  if (w.kind === 'inline_bot' && !/^\d+$/.test(w.pattern)) return `@${w.pattern}`
+  return w.pattern
+}
+
+/** ContentScope 内容白名单范围。 */
+function ContentScope({ w, bots }: { w: ContentWhiteRow; bots: Bot[] }) {
+  const bot = w.bot_id === 0 ? '全平台' : botLabelOf(bots, w.bot_id)
+  if (w.chat_id === 0) return <>{bot} · 所有群</>
+  return (
+    <>
+      {bot} · 群 <ChatRef name={w.chat} url={w.chat_url} fallback={w.chat_id} />
     </>
   )
 }
@@ -116,6 +143,7 @@ export function ListsPage({ section }: { section?: string }) {
   const [gbanSub, setGbanSub] = usePageParam<'global' | 'own'>('sub', 'global', ['global', 'own'])
 
   const [whiteQ, setWhiteQ] = usePageParam('wq')
+  const [contentQ, setContentQ] = usePageParam('cwq')
   const [profileQ, setProfileQ] = usePageParam('pq')
   const [gbanQ, setGbanQ] = usePageParam('gq')
   const [ownQ, setOwnQ] = usePageParam('oq')
@@ -126,6 +154,13 @@ export function ListsPage({ section }: { section?: string }) {
   const [whiteUID, setWhiteUID] = useState('')
   const [whiteChat, setWhiteChat] = useState('')
   const [whiteHours, setWhiteHours] = useState('')
+  // 内容白名单添加
+  const [contentOpen, setContentOpen] = useState(false)
+  const [contentBot, setContentBot] = useState(0)
+  const [contentKind, setContentKind] = useState<ContentWhiteKind>('inline_bot')
+  const [contentPattern, setContentPattern] = useState('')
+  const [contentChat, setContentChat] = useState('')
+  const [contentHours, setContentHours] = useState('')
   // 全局组添加
   const [gbanOpen, setGbanOpen] = useState(false)
   const [gbanUID, setGbanUID] = useState('')
@@ -147,10 +182,24 @@ export function ListsPage({ section }: { section?: string }) {
   const data = state.data
   const main = data.me.main
   const activeSeg: MainSection = main ? seg : 'gban'
-  const { whitelist, profile_ok: profileOK, gban, gban_own: gbanOwn, admins, bots } = data
+  const {
+    whitelist,
+    content_whitelist: contentWhite,
+    profile_ok: profileOK,
+    gban,
+    gban_own: gbanOwn,
+    admins,
+    bots,
+  } = data
   const tz = displayTz(data)
 
   const whiteRows = filterRows(whitelist, whiteQ, whiteKey)
+  const contentRows = filterRows(
+    contentWhite,
+    contentQ,
+    (w: ContentWhiteRow) =>
+      `${w.kind} ${contentWhiteKindLabel(w.kind)} ${w.pattern} ${w.bot_id} ${w.chat_id} ${w.source}`,
+  )
   const profileRows = filterRows(profileOK, profileQ, (p: ProfileOKRow) =>
     profileOKKey(p, (id) => botLabelOf(bots, id)),
   )
@@ -162,6 +211,7 @@ export function ListsPage({ section }: { section?: string }) {
     main
       ? [
           { value: 'white', label: '白名单' },
+          { value: 'content', label: '内容白名单' },
           { value: 'profile', label: '资料放行' },
           { value: 'gban', label: '联合封禁' },
           { value: 'admins', label: '次级管理员' },
@@ -176,6 +226,15 @@ export function ListsPage({ section }: { section?: string }) {
       setWhiteChat('')
       setWhiteHours('')
       setWhiteOpen(true)
+      return
+    }
+    if (activeSeg === 'content') {
+      setContentBot(bots[0]?.bot_id ?? 0)
+      setContentKind('inline_bot')
+      setContentPattern('')
+      setContentChat('')
+      setContentHours('')
+      setContentOpen(true)
       return
     }
     if (activeSeg === 'gban') {
@@ -224,6 +283,51 @@ export function ListsPage({ section }: { section?: string }) {
   function removeWhite(w: WhiteRow) {
     whiteMut.mutate(
       { action: 'remove', bot_id: w.bot_id, chat_id: w.chat_id, user_id: w.user_id },
+      {
+        onSuccess: (resp) => toast(resp.note ?? '已移除'),
+        onError: (err) => toast(err.message),
+      },
+    )
+  }
+
+  function submitContent() {
+    const pattern = contentPattern.trim()
+    if (pattern === '' || (contentKind === 'inline_bot' && pattern === '@')) {
+      toast(contentKind === 'regex' ? '正则为空' : '内联 bot 不能为空')
+      return
+    }
+    const chat = contentChat.trim()
+    if (chat !== '' && !/^-?\d+$/.test(chat)) {
+      toast('chat_id 必须是整数（0 = 该 bot 所有群）')
+      return
+    }
+    const hours = contentHours.trim()
+    if (hours !== '' && !/^\d+$/.test(hours)) {
+      toast('小时必须是非负整数（留空 = 永久）')
+      return
+    }
+    whiteMut.mutate(
+      {
+        action: 'add_content',
+        bot_id: contentBot,
+        chat_id: chat === '' ? 0 : Number(chat),
+        kind: contentKind,
+        pattern,
+        hours: hours === '' ? 0 : Number(hours),
+      },
+      {
+        onSuccess: (resp) => {
+          toast(resp.note ?? '已加入内容白名单')
+          setContentOpen(false)
+        },
+        onError: (err) => toast(err.message),
+      },
+    )
+  }
+
+  function removeContent(w: ContentWhiteRow) {
+    whiteMut.mutate(
+      { action: 'remove_content', id: w.id },
       {
         onSuccess: (resp) => toast(resp.note ?? '已移除'),
         onError: (err) => toast(err.message),
@@ -470,6 +574,58 @@ export function ListsPage({ section }: { section?: string }) {
         </>
       )}
 
+      {activeSeg === 'content' && (
+        <SectionCard title="内容白名单">
+          <Hint>
+            命中即跳过反广告判定、不调用 AI。正则匹配送检正文（含按钮 / 链接 /
+            via_bot 等渲染标注，不含本群引用里的他人发言）；内联 bot 按 via_bot
+            的 @username 或数字 user_id 放行。只对之后的消息生效，不会自动撤销已经执行的处罚。
+          </Hint>
+          <div className="px-3 pt-3 pb-2">
+            <SearchField
+              value={contentQ}
+              onChange={setContentQ}
+              placeholder="搜索类型 / 正则 / 内联 bot"
+              ariaLabel="搜索内容白名单"
+            />
+            <SearchCount shown={contentRows.length} total={contentWhite.length} />
+          </div>
+          {contentRows.map((w) => (
+            <ListRow
+              key={w.id}
+              primary={
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <Badge>{contentWhiteKindLabel(w.kind)}</Badge>
+                  <span className="truncate font-mono">{contentPatternText(w)}</span>
+                </span>
+              }
+              secondary={
+                <>
+                  <ContentScope w={w} bots={bots} /> ·{' '}
+                  {w.expires_at ? `到 ${fmtTS(w.expires_at, tz)}` : '永久'}
+                </>
+              }
+              trailing={
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-destructive hover:bg-destructive/10"
+                  disabled={whiteMut.isPending}
+                  onClick={() => removeContent(w)}
+                >
+                  移除
+                </Button>
+              }
+            />
+          ))}
+          {contentRows.length === 0 && (
+            <EmptyLine>
+              {contentWhite.length === 0 ? '（没有内容白名单）' : '没有匹配的内容白名单'}
+            </EmptyLine>
+          )}
+        </SectionCard>
+      )}
+
       {activeSeg === 'profile' && (
         <SectionCard title="资料放行（复判确认）">
           <Hint>
@@ -705,6 +861,73 @@ export function ListsPage({ section }: { section?: string }) {
         />
         <p className="mt-2 text-[13px] leading-[1.6] text-muted-foreground">
           白名单只免判定，不会自动撤销已经执行的处罚。
+        </p>
+      </FormDrawer>
+
+      <FormDrawer
+        open={contentOpen}
+        onClose={() => setContentOpen(false)}
+        title="加入内容白名单"
+        pending={whiteMut.isPending}
+        submitText="加入"
+        submitDisabled={contentBot === 0 || contentPattern.trim() === ''}
+        onSubmit={submitContent}
+      >
+        <Label htmlFor="content-bot" className="mb-1 block">
+          机器人
+        </Label>
+        <Select value={String(contentBot)} onValueChange={(value) => setContentBot(Number(value))}>
+          <SelectTrigger id="content-bot" aria-label="内容白名单机器人">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {bots.map((b) => (
+              <SelectItem key={b.bot_id} value={String(b.bot_id)}>
+                {b.label} · {b.bot_id}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Label htmlFor="content-kind" className="mt-3 mb-1 block">
+          类型
+        </Label>
+        <Select
+          value={contentKind}
+          onValueChange={(value) => setContentKind(value as ContentWhiteKind)}
+        >
+          <SelectTrigger id="content-kind" aria-label="内容白名单类型">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="inline_bot">内联 bot（via_bot）</SelectItem>
+            <SelectItem value="regex">正则匹配</SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldLabel htmlFor="content-pattern">
+          {contentKind === 'regex' ? '正则（RE2）' : '内联 bot（@username 或 user_id）'}
+        </FieldLabel>
+        <Input
+          id="content-pattern"
+          value={contentPattern}
+          onChange={(event) => setContentPattern(event.target.value)}
+        />
+        <FieldLabel htmlFor="content-chat">chat_id（0 = 该 bot 所有群）</FieldLabel>
+        <Input
+          id="content-chat"
+          inputMode="numeric"
+          value={contentChat}
+          onChange={(event) => setContentChat(event.target.value)}
+        />
+        <FieldLabel htmlFor="content-hours">小时（留空 = 永久）</FieldLabel>
+        <Input
+          id="content-hours"
+          inputMode="numeric"
+          value={contentHours}
+          onChange={(event) => setContentHours(event.target.value)}
+        />
+        <p className="mt-2 text-[13px] leading-[1.6] text-muted-foreground">
+          正则使用 Go RE2 语法且不能匹配空文本；内联 bot 只匹配由 via_bot 发出的消息，
+          输入 @username 或数字 user_id。
         </p>
       </FormDrawer>
 

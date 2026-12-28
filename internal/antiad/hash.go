@@ -73,6 +73,22 @@ func forgetAdHash(b *core.Bot, text string) {
 // ForgetAdHash 供面板的`误判`使用，text 是流水里的原文。
 func ForgetAdHash(b *core.Bot, text string) { forgetAdHash(b, text) }
 
+// forgetAdHashForRecord 撤销一条判定对应的内容哈希。
+//
+// 不能只按 r.Text 重算：识图会改写 m.Vision，编辑消息也可能让流水 text 与
+// 判广告时用于记哈希的 hashText 不同；log_id 是同一行的稳定关联，按它兜底
+// 才能保证「标记为非广告」后相同内容不会继续被哈希命中直接删除。
+func forgetAdHashForRecord(b *core.Bot, text string, logID int64) {
+	forgetAdHash(b, text)
+	if logID == 0 {
+		return
+	}
+	if _, err := b.Store.Write.Exec(`DELETE FROM ad_hashes WHERE bot_id=? AND log_id=?`,
+		b.BotID(), logID); err != nil {
+		slog.Error("反广告：按记录撤销内容哈希失败", "log", logID, "err", err)
+	}
+}
+
 // hashHit 处理命中哈希的消息，跑在判定 worker 上。
 func hashHit(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.Message,
 	state adState, h adHashRec, text string) {

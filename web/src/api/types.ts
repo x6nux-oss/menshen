@@ -99,6 +99,23 @@ export interface ProfileOKRow {
   expires_at: number;
 }
 
+export type ContentWhiteKind = "regex" | "inline_bot";
+
+/** 内容白名单：按消息正则或内联 bot（via_bot）放行。 */
+export interface ContentWhiteRow {
+  id: number;
+  bot_id: number;
+  chat_id: number;
+  chat?: string;
+  chat_url?: string;
+  kind: ContentWhiteKind;
+  pattern: string;
+  expires_at: number;
+  source: string;
+  by_uid: number;
+  created_at: number;
+}
+
 export interface Upstream {
   id: number;
   name: string;
@@ -209,6 +226,7 @@ export interface State {
   digest?: string;
   digest_fix?: string;
   whitelist: WhiteRow[];
+  content_whitelist: ContentWhiteRow[];
   profile_ok: ProfileOKRow[];
   gban: GbanRow[];
   gban_own: GbanOwn;
