@@ -98,6 +98,13 @@ function filterSysLogs(
 
 export const handlers = [
   http.post("*/miniapp/api/state", () => HttpResponse.json(mockState)),
+  http.post(/\/(?:admin|miniapp)\/api\/upstream$/, async ({ request }) => {
+    const body = await bodyOf(request);
+    if (body.action === "models") {
+      return HttpResponse.json({ ok: true, models: ["gpt-5-mini", "gpt-5"] });
+    }
+    return HttpResponse.json({ ok: true, note: "（mock）已保存" });
+  }),
   http.post(/\/(?:admin|miniapp)\/api\/localmodels$/, async ({ request }) => {
     const body = await bodyOf(request);
     if (body.action === "status") return HttpResponse.json(mockLocalModels);

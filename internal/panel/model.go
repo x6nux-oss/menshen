@@ -44,8 +44,7 @@ func handleModelCallback(b *core.Bot, q *tg.CallbackQuery) {
 		b.AnswerCallback(q.ID, "")
 		showModelUpstreamPick(b, chatID, msgID)
 
-	case "newu": // a:md:newu:<上游ID> - 选定上游，开始输入模型 ID
-		b.AnswerCallback(q.ID, "")
+	case "newu": // a:md:newu:<上游ID> - 选定上游，从上游拉取模型列表
 		upID, err := strconv.ParseInt(arg, 10, 64)
 		if err != nil {
 			b.AnswerCallback(q.ID, "参数无效")
@@ -59,15 +58,36 @@ func handleModelCallback(b *core.Bot, q *tg.CallbackQuery) {
 			}
 		}
 		if up == nil {
+			b.AnswerCallback(q.ID, "")
 			b.EditOrSend(chatID, msgID, "该上游不存在或已停用。",
 				tg.InlineKB([][2]string{{"◀️ 返回", "a:md"}}))
 			return
 		}
-		b.AskInput(chatID, q.From.ID, "md_new_name", up.Name,
-			"上游：<b>"+html.EscapeString(up.Name)+"</b>\n\n"+
-				"请输入<b>模型 ID</b>（发给上游的 model 字段，需与上游一致，"+
-				"例如 <code>gpt-5-mini</code>；OpenRouter 形态如 "+
-				"<code>openai/gpt-4o</code>）：")
+		b.AnswerCallback(q.ID, "正在获取模型列表…")
+		b.Edit(chatID, msgID,
+			"⏳ 正在从上游 <code>"+html.EscapeString(up.Name)+"</code> 获取模型列表…", nil)
+		go fetchAndShowModelChoices(b, chatID, msgID, up.ID, up.Name)
+
+	case "np": // a:md:np:<token>:<模型下标> - 选中列表里的模型
+		token, idx, ok := strings.Cut(arg, ":")
+		if !ok {
+			b.AnswerCallback(q.ID, "参数无效")
+			return
+		}
+		selectModelChoice(b, q, token, idx)
+
+	case "npg": // a:md:npg:<token>:<页码> - 模型列表翻页
+		token, pageArg, ok := strings.Cut(arg, ":")
+		if !ok {
+			b.AnswerCallback(q.ID, "参数无效")
+			return
+		}
+		page, err := strconv.Atoi(pageArg)
+		if err != nil || page < 1 {
+			page = 1
+		}
+		b.AnswerCallback(q.ID, "")
+		showModelChoices(b, chatID, msgID, token, page)
 
 	case "p": // a:md:p:<page> - 翻页
 		page := 1
@@ -199,7 +219,7 @@ func showModelList(b *core.Bot, chatID, msgID int64, page int) {
 	b.EditOrSend(chatID, msgID, sb.String(), tg.InlineKB(rows...))
 }
 
-// showModelUpstreamPick 让管理员先选上游再输入模型 ID。
+// showModelUpstreamPick 让管理员先选上游，再从上游返回的模型列表中选模型。
 //
 // 模型名 <上游名>/<模型ID> 是绑定关系的唯一来源：不先定上游就拼不出
 // 名字，也就无从区分多上游。
@@ -284,24 +304,10 @@ func showModelDetail(b *core.Bot, chatID, msgID int64, name string) {
 	b.EditOrSend(chatID, msgID, sb.String(), tg.InlineKB(rows...))
 }
 
-// handleModelNewInput 串联五步新增：名称 → 输入价 → 补全价 → 缓存读取价 → 缓存创建价。
-// 已填内容用 \x00 分隔存在 target 里，最后一步一次性 INSERT。
+// handleModelNewInput 处理已选定模型后的价格输入：输入价 → 补全价 → 缓存读取价 → 缓存创建价。
+// 模型名已在选上游/模型列表时确定；已填内容用 \x00 分隔存在 target 里，最后一步一次性 INSERT。
 func handleModelNewInput(b *core.Bot, m *tg.Message, p core.PendingInput, text string) {
 	chatID := m.Chat.ID
-
-	if p.Op == "md_new_name" {
-		// 先校验一遍名字（与最终落库同一套规则），错了当场重填，
-		// 不必等四个价格都填完才知道。
-		full, err := core.NewModelName(b.Cache.Snap(), p.Target, text)
-		if err != nil {
-			b.Send(chatID, "❌ "+html.EscapeString(opText(err, "校验失败"))+"，请重新输入：", nil)
-			return
-		}
-		b.AskInput(chatID, m.From.ID, "md_new_pp", full,
-			"模型全名：<code>"+html.EscapeString(full)+"</code>\n\n"+
-				"请输入<b>输入价</b>（$ / 1M tokens，非负数，例如 0.15）：")
-		return
-	}
 
 	if _, err := parsePrice(text); err != nil {
 		// 校验失败保留会话，让管理员直接重填

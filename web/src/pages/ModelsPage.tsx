@@ -1,13 +1,14 @@
+// oxlint-disable react/set-state-in-effect -- 上游模型列表需要随弹窗打开/上游切换重新拉取。
 // 模型定价（仅主管理员）：
 // - 列表：搜索（名称，本地）；行 = 等宽模型名 + 启用徽标 + 单价摘要；
-// - ＋ 抽屉：上游（仅启用中）+ 模型 ID + 四个价格（数字键盘）→ model add；
+// - ＋ 抽屉：上游（仅启用中）→ 从上游拉取的模型下拉列表 + 四个价格 → model add；
 // - 详情：四价格编辑、启停 Switch（乐观）、删除（ActionSheet 写明对象）。
-import { useState } from 'react'
-import { errorStatus } from '../api/client'
+import { useEffect, useState } from 'react'
+import { api, errorStatus } from '../api/client'
 import { useMiniState } from '../api/hooks'
 import { useModelMutation, useOptimisticMiniMutation } from '../api/mutations'
 import { REASONING_EFFORTS } from '../api/types'
-import type { Model, State } from '../api/types'
+import type { Model, State, UpstreamModelsResp } from '../api/types'
 import { EmptyState, ErrorState, Skeletons, useToast } from '../components/feedback'
 import {
   FormDrawer,
@@ -46,10 +47,53 @@ export function ModelsPage() {
   const [addOpen, setAddOpen] = useState(false)
   const [upstream, setUpstream] = useState('')
   const [modelID, setModelID] = useState('')
+  const [modelIDs, setModelIDs] = useState<string[]>([])
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsError, setModelsError] = useState('')
+  const [modelsReload, setModelsReload] = useState(0)
   const [prompt, setPrompt] = useState('0')
   const [completion, setCompletion] = useState('0')
   const [cacheRead, setCacheRead] = useState('0')
   const [cacheWrite, setCacheWrite] = useState('0')
+
+  const upstreamId = (state.data?.upstreams ?? []).find(
+    (u) => u.status && u.name === upstream,
+  )?.id
+
+  useEffect(() => {
+    if (!addOpen || upstreamId === undefined) {
+      setModelIDs([])
+      setModelsLoading(false)
+      setModelsError('')
+      return
+    }
+    let alive = true
+    setModelIDs([])
+    setModelsLoading(true)
+    setModelsError('')
+    setModelID('')
+    api<UpstreamModelsResp>('upstream', { action: 'models', id: upstreamId })
+      .then((resp) => {
+        if (!alive) return
+        if (resp.ok === false) {
+          setModelsError(resp.error || '获取模型列表失败')
+          return
+        }
+        const list = resp.models ?? []
+        setModelIDs(list)
+        if (list.length === 0) setModelsError('上游没有返回可用模型')
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setModelsError(err instanceof Error ? err.message : '获取模型列表失败')
+      })
+      .finally(() => {
+        if (alive) setModelsLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [addOpen, upstreamId, modelsReload])
 
   if (state.isPending) return <Skeletons rows={4} />
   if (state.isError) {
@@ -64,6 +108,8 @@ export function ModelsPage() {
   function openAdd() {
     setUpstream(enabledUpstreams[0]?.name ?? '')
     setModelID('')
+    setModelIDs([])
+    setModelsError('')
     setPrompt('0')
     setCompletion('0')
     setCacheRead('0')
@@ -76,7 +122,7 @@ export function ModelsPage() {
       {
         action: 'add',
         upstream,
-        model_id: modelID.trim(),
+        model_id: modelID,
         prompt_price: prompt.trim(),
         completion_price: completion.trim(),
         cache_read_price: cacheRead.trim(),
@@ -143,7 +189,9 @@ export function ModelsPage() {
         title="添加模型"
         pending={addMut.isPending}
         submitText="添加"
-        submitDisabled={upstream === '' || modelID.trim() === ''}
+        submitDisabled={
+          upstream === '' || modelID === '' || modelsLoading || modelsError !== ''
+        }
         onSubmit={submitAdd}
       >
         <div className="mb-3">
@@ -166,14 +214,36 @@ export function ModelsPage() {
 
         <div>
           <Label htmlFor="model-id" className="mb-1 block">
-            模型 ID
+            模型 ID（来自上游）
           </Label>
-          <Input
-            id="model-id"
-            placeholder="如 gpt-5-mini"
-            value={modelID}
-            onChange={(event) => setModelID(event.target.value)}
-          />
+          {modelsLoading ? (
+            <p className="text-[13px] text-muted-foreground">正在从上游获取模型列表…</p>
+          ) : modelsError !== '' ? (
+            <div className="rounded-md border border-destructive/40 p-3 text-[13px] text-destructive">
+              <p>{modelsError}</p>
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-2 h-9"
+                onClick={() => setModelsReload((n) => n + 1)}
+              >
+                重试
+              </Button>
+            </div>
+          ) : (
+            <Select value={modelID} onValueChange={setModelID}>
+              <SelectTrigger id="model-id" aria-label="模型 ID">
+                <SelectValue placeholder="选择模型" />
+              </SelectTrigger>
+              <SelectContent>
+                {modelIDs.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    {id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
 
         <div className="mt-3 flex gap-2">

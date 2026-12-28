@@ -2,11 +2,14 @@ package panel
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"menshen/internal/testutil"
+	"menshen/internal/tg"
 )
 
 // TestParseModelListValidates 验证模型列表输入的校验：顺序保留、
@@ -78,4 +81,77 @@ func TestModelUpstreamPick(t *testing.T) {
 	if kb := fmt.Sprint(last["reply_markup"]); !strings.Contains(kb, "a:md:newu:") {
 		t.Errorf("应给出上游选择按钮，得到 %s", kb)
 	}
+}
+
+// TestModelChoiceFetchAndSelect：选择上游后从上游拉取模型列表并渲染
+// 可选按钮；点选只接受列表里的下标，进入价格输入流程。
+func TestModelChoiceFetchAndSelect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-b"},{"id":"gpt-a"}]}`))
+	}))
+	defer srv.Close()
+
+	_, b := testutil.NewTestRegistry(t, dispatch)
+	fake := b.TG.(*testutil.FakeTG)
+	if _, err := b.Store.Write.Exec(`INSERT INTO upstreams
+		(name,base_url,api_key,weight,status,supports_chat,supports_systemone)
+		VALUES ('alpha',?,'k',1,1,1,0)`, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Cache.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	var upID int64
+	if err := b.Store.Read.QueryRow(`SELECT id FROM upstreams WHERE name='alpha'`).Scan(&upID); err != nil {
+		t.Fatal(err)
+	}
+
+	fetchAndShowModelChoices(b, 777, 0, upID, "alpha")
+	if fake.LastCall("sendMessage") == nil {
+		t.Fatal("应发送模型选择列表")
+	}
+	kb := fake.LastCall("sendMessage")["reply_markup"].(map[string]any)
+	rows := kb["inline_keyboard"].([]any)
+	var callback string
+	for _, row := range rows {
+		btn := row.([]any)[0].(map[string]any)
+		if data, _ := btn["callback_data"].(string); strings.HasPrefix(data, "a:md:np:") {
+			callback = data
+			break
+		}
+	}
+	if callback == "" {
+		t.Fatalf("模型列表里应带选择回调: %v", rows)
+	}
+	parts := strings.Split(strings.TrimPrefix(callback, "a:md:np:"), ":")
+	if len(parts) != 2 {
+		t.Fatalf("回调格式不对: %q", callback)
+	}
+	token := parts[0]
+	// 下标 0 对应排序后的 gpt-a；流式列表已排序，验证选择的是列表项。
+	q := &tg.CallbackQuery{
+		ID:      "cb",
+		From:    &tg.TGUser{ID: 777},
+		Message: &tg.Message{Chat: &tg.Chat{ID: 777}, MessageID: 1},
+		Data:    callback,
+	}
+	selectModelChoice(b, q, token, "0")
+	p, ok := b.TakePending(777)
+	if !ok {
+		t.Fatal("选择模型后应进入价格输入会话")
+	}
+	if p.Op != "md_new_pp" || p.Target != "alpha/gpt-a" {
+		t.Errorf("pending = %+v, 期望 alpha/gpt-a 的输入价", p)
+	}
+	// 越界下标不得被接受
+	b.DropPending(777)
+	selectModelChoice(b, q, token, "99")
+	if _, ok := b.TakePending(777); ok {
+		t.Error("越界下标不应进入输入会话")
+	}
+	b.DropPending(777)
 }

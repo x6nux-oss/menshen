@@ -174,6 +174,13 @@ export interface UpstreamTestResp {
   error?: string;
 }
 
+/** UpstreamModelsResp 是 upstream {action:'models'} 的结果：直接来自上游的模型 ID 列表。 */
+export interface UpstreamModelsResp {
+  ok: boolean;
+  models?: string[];
+  error?: string;
+}
+
 export interface AdminRow {
   user_id: number;
   note: string;

@@ -998,6 +998,21 @@ func miniUpstream(sh *core.Shared, w http.ResponseWriter, uid int64, body map[st
 			miniFail(w, err, "删除失败")
 			return
 		}
+	case "models":
+		// 获取上游可用模型列表：供添加模型时下拉选择，不改库。
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		models, err := antiad.ListUpstreamModels(ctx, sh, miniInt(body, "id"))
+		if err != nil {
+			if errors.Is(err, antiad.ErrUpstreamNotFound) {
+				miniErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			miniOK(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		miniOK(w, map[string]any{"ok": true, "models": models})
+		return
 	case "test":
 		// 连通性测试不改库，不走下面的 Cache.Reload / {"ok":true} 收尾。
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1064,7 +1079,16 @@ func miniModel(sh *core.Shared, w http.ResponseWriter, uid int64, body map[strin
 				return
 			}
 		}
-		_, err = sh.AddModel(miniStr(body, "upstream"), miniStr(body, "model_id"), prices)
+		upName, modelID := miniStr(body, "upstream"), miniStr(body, "model_id")
+		// 模型 ID 只能从上游返回的列表里选，不接受任意输入。
+		if _, err = core.NewModelName(sh.Cache.Snap(), upName, modelID); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			err = antiad.VerifyUpstreamModel(ctx, sh, upName, modelID)
+			cancel()
+			if err == nil {
+				_, err = sh.AddModel(upName, modelID, prices)
+			}
+		}
 	case "remove":
 		err = sh.DeleteModel(name)
 	case "update":

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "../../components/ui";
 import { useModelMutation } from "../../api/mutations";
 import { useMiniState } from "../../api/hooks";
+import { api } from "../../api/client";
 import { filterRows } from "../../lib/filters";
 import { SearchField } from "../../components/mobile";
 import {
@@ -19,7 +20,7 @@ import type { Column } from "../components";
 import { useRunFeedback } from "../feedback";
 import { useAdminNav } from "../nav";
 import { REASONING_EFFORTS } from "../../api/types";
-import type { Model } from "../../api/types";
+import type { Model, Upstream, UpstreamModelsResp } from "../../api/types";
 import { LocalModelsCard } from "../../components/mobile";
 
 const REASONING_EFFORT_UNSET = "__unset__";
@@ -115,9 +116,7 @@ export function ModelsView() {
       <AddModelDialog
         open={open}
         onClose={() => setOpen(false)}
-        upstreams={(state.data.upstreams ?? [])
-          .filter((u) => u.status)
-          .map((u) => u.name)}
+        upstreams={(state.data.upstreams ?? []).filter((u) => u.status)}
       />
     </>
   );
@@ -130,17 +129,57 @@ function AddModelDialog({
 }: {
   open: boolean;
   onClose: () => void;
-  upstreams: string[];
+  upstreams: Upstream[];
 }) {
   const run = useRunFeedback();
   const mut = useModelMutation();
-  const [upstream, setUpstream] = useState(upstreams[0] ?? "");
+  const [upstream, setUpstream] = useState(upstreams[0]?.name ?? "");
   const [modelId, setModelId] = useState("");
+  const [modelIds, setModelIds] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState("");
+  const [modelsReload, setModelsReload] = useState(0);
   const [pp, setPp] = useState("");
   const [cp, setCp] = useState("");
   const [crp, setCrp] = useState("");
   const [cwp, setCwp] = useState("");
-  const valid = upstream !== "" && modelId.trim() !== "";
+  const upstreamId = upstreams.find((u) => u.name === upstream)?.id;
+  const valid = upstream !== "" && modelId !== "" && !modelsLoading && modelsError === "";
+
+  useEffect(() => {
+    if (!open || upstreamId === undefined) {
+      setModelIds([]);
+      setModelsLoading(false);
+      setModelsError("");
+      return;
+    }
+    let alive = true;
+    setModelIds([]);
+    setModelId("");
+    setModelsLoading(true);
+    setModelsError("");
+    api<UpstreamModelsResp>("upstream", { action: "models", id: upstreamId })
+      .then((resp) => {
+        if (!alive) return;
+        if (resp.ok === false) {
+          setModelsError(resp.error || "获取模型列表失败");
+          return;
+        }
+        const list = resp.models ?? [];
+        setModelIds(list);
+        if (list.length === 0) setModelsError("上游没有返回可用模型");
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        setModelsError(err instanceof Error ? err.message : "获取模型列表失败");
+      })
+      .finally(() => {
+        if (alive) setModelsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, upstreamId, modelsReload]);
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -156,22 +195,44 @@ function AddModelDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {upstreams.map((name) => (
-                  <SelectItem key={name} value={name}>
-                    {name}
+                {upstreams.map((u) => (
+                  <SelectItem key={u.name} value={u.name}>
+                    {u.name}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
           <div className="flex flex-col gap-1">
-            <Label htmlFor="addmodel-id">模型 ID</Label>
-            <Input
-              id="addmodel-id"
-              value={modelId}
-              onChange={(e) => setModelId(e.target.value)}
-            />
-            <span className="text-[12px] text-muted-foreground">上游侧的模型 ID，可含 /</span>
+            <Label htmlFor="addmodel-id">模型 ID（来自上游）</Label>
+            {modelsLoading ? (
+              <span className="text-[12px] text-muted-foreground">正在从上游获取模型列表…</span>
+            ) : modelsError !== "" ? (
+              <div className="rounded-md border border-destructive/40 p-3 text-[12px] text-destructive">
+                <p>{modelsError}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-2"
+                  onClick={() => setModelsReload((n) => n + 1)}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : (
+              <Select value={modelId} onValueChange={setModelId}>
+                <SelectTrigger id="addmodel-id" aria-label="模型 ID">
+                  <SelectValue placeholder="选择模型" />
+                </SelectTrigger>
+                <SelectContent>
+                  {modelIds.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1">
@@ -201,7 +262,7 @@ function AddModelDialog({
                 mut.mutateAsync({
                   action: "add",
                   upstream,
-                  model_id: modelId.trim(),
+                  model_id: modelId,
                   prompt_price: pp.trim(),
                   completion_price: cp.trim(),
                   cache_read_price: crp.trim(),

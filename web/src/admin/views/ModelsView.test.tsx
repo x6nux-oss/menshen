@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import type { State } from '../../api/types'
-import { mockState } from '../../mocks/fixtures'
+import { mockLocalModels, mockState } from '../../mocks/fixtures'
 import { renderPage } from '../../test/renderPage'
-import { ModelDetailView } from './ModelsView'
+import { AdminNavProvider } from '../nav'
+import { ModelDetailView, ModelsView } from './ModelsView'
 
 vi.mock('../../api/client', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../../api/client')>()
@@ -30,6 +31,39 @@ function modelBodies() {
 
 beforeEach(() => {
   mockApi.mockReset()
+})
+
+describe('ModelsView 新增模型', () => {
+  it('从上游拉取模型列表，模型 ID 只能下拉选择', async () => {
+    mockApi.mockImplementation((async (op: string, body?: Record<string, unknown>) => {
+      if (op === 'state') return mockState
+      if (op === 'localmodels') return mockLocalModels
+      if (op === 'upstream' && body?.action === 'models') {
+        return { ok: true, models: ['gpt-5', 'gpt-5-mini'] }
+      }
+      return { ok: true }
+    }) as never)
+    renderPage(
+      <AdminNavProvider>
+        <ModelsView />
+      </AdminNavProvider>,
+    )
+    await screen.findByRole('heading', { name: '模型定价' })
+
+    await userEvent.click(screen.getByRole('button', { name: /新增模型/ }))
+    const select = await screen.findByRole('combobox', { name: '模型 ID' })
+    await userEvent.click(select)
+    await userEvent.click(await screen.findByRole('option', { name: 'gpt-5' }))
+    await userEvent.click(screen.getByRole('button', { name: '新增' }))
+
+    await waitFor(() =>
+      expect(
+        mockApi.mock.calls.some(
+          ([op, body]) => op === 'model' && (body as Record<string, unknown>)?.model_id === 'gpt-5',
+        ),
+      ).toBe(true),
+    )
+  })
 })
 
 describe('ModelDetailView 思考强度', () => {

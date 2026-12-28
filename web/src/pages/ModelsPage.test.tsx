@@ -40,15 +40,27 @@ describe('ModelsPage', () => {
     expect(input).toHaveFocus()
   })
 
-  it('添加模型：上游（仅启用中）+ 模型 ID + 四价格', async () => {
+  it('添加模型：模型 ID 从上游拉取后下拉选择，不允许自定义输入', async () => {
     const bodies: Record<string, unknown>[] = []
     capturePost('model', bodies)
+    server.use(
+      http.post('*/miniapp/api/upstream', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        if (body.action === 'models') {
+          return HttpResponse.json({ ok: true, models: ['gpt-5', 'gpt-5-mini'] })
+        }
+        return HttpResponse.json({ ok: true })
+      }),
+    )
     renderPage(<ModelsPage />)
     await screen.findByText('demo/gpt-5-mini')
 
     fireEvent.click(screen.getByText('＋ 添加模型'))
     expect(await screen.findByText('添加模型')).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'gpt-5' } })
+    const select = await screen.findByRole('combobox', { name: '模型 ID' })
+    expect(screen.queryByPlaceholderText('如 gpt-5-mini')).not.toBeInTheDocument()
+    await userEvent.click(select)
+    await userEvent.click(await screen.findByRole('option', { name: 'gpt-5' }))
     fireEvent.change(screen.getByLabelText('输入价 $/M'), { target: { value: '0.5' } })
     fireEvent.change(screen.getByLabelText('补全价 $/M'), { target: { value: '1.5' } })
     fireEvent.change(screen.getByLabelText('缓存读取价'), { target: { value: '0.05' } })

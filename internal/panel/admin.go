@@ -205,7 +205,7 @@ func HandlePendingInput(b *core.Bot, m *tg.Message, p core.PendingInput) {
 	case "up_edit_url", "up_edit_key", "up_edit_weight", "up_edit_name":
 		mainOnlyInput(b, m, p, text, handleUpstreamEditInput)
 
-	case "md_new_name", "md_new_pp", "md_new_cp", "md_new_crp", "md_new_cwp":
+	case "md_new_pp", "md_new_cp", "md_new_crp", "md_new_cwp":
 		mainOnlyInput(b, m, p, text, handleModelNewInput)
 
 	case "md_edit_pp", "md_edit_cp", "md_edit_crp", "md_edit_cwp":

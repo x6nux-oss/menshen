@@ -358,17 +358,48 @@ func TestMiniMutations(t *testing.T) {
 		t.Error("白名单没被移除")
 	}
 
+	modelsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"m1"},{"id":"m2"}]}`)
+	}))
+	defer modelsSrv.Close()
+
 	if w := call("model", map[string]any{"action": "add", "upstream": "up1",
 		"model_id": "m1"}); w.Code == http.StatusOK {
 		t.Error("上游不存在时新增模型应失败")
 	}
 	if _, err := sh.Store.Write.Exec(`INSERT INTO upstreams
 		(name,base_url,api_key,weight,status,supports_chat,supports_systemone)
-		VALUES ('up1','http://x','k',1,1,1,1)`); err != nil {
+		VALUES ('up1',?,'k',1,1,1,1)`, modelsSrv.URL); err != nil {
 		t.Fatal(err)
 	}
 	if err := sh.Cache.Reload(); err != nil {
 		t.Fatal(err)
+	}
+	var upID int64
+	if err := sh.Store.Read.QueryRow(`SELECT id FROM upstreams WHERE name='up1'`).Scan(&upID); err != nil {
+		t.Fatal(err)
+	}
+	if w := call("upstream", map[string]any{"action": "models", "id": upID}); w.Code != http.StatusOK {
+		t.Fatalf("获取上游模型列表应 200，得到 %d：%s", w.Code, w.Body.String())
+	} else {
+		var resp struct {
+			OK     bool     `json:"ok"`
+			Models []string `json:"models"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.OK || !slices.Equal(resp.Models, []string{"m1", "m2"}) {
+			t.Errorf("模型列表应来自上游，得到 %+v", resp)
+		}
+	}
+	if w := call("model", map[string]any{"action": "add", "upstream": "up1",
+		"model_id": "custom-not-listed"}); w.Code != http.StatusBadRequest {
+		t.Errorf("不在上游列表里的模型 ID 应 400，得到 %d：%s", w.Code, w.Body.String())
 	}
 	if w := call("model", map[string]any{"action": "add", "upstream": "up1",
 		"model_id": "m1", "prompt_price": 0.1, "completion_price": 0.2}); w.Code != http.StatusOK {
